@@ -36,8 +36,6 @@
   --color-danger-bg: #fef3f2;
   --color-danger-border: #fecdca;
 
-  --color-recording: #d92d20;
-
   /* Типографика */
   --font-family-base: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-family-heading: var(--font-family-base);

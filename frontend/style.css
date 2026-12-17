@@ -254,12 +254,6 @@ button:disabled {
   background: var(--color-surface-muted);
 }
 
-.btn--secondary[aria-pressed="true"] {
-  border-color: var(--color-recording);
-  background: var(--color-danger-bg);
-  color: var(--color-recording);
-}
-
 .btn--ghost {
   background: transparent;
   color: var(--color-text-muted);
@@ -408,64 +402,31 @@ button:disabled {
   white-space: nowrap;
 }
 
-.recorder {
+.audio-preview {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-4);
+  flex-direction: column;
+  gap: var(--space-3);
   padding: var(--space-4);
-  border: var(--border-width) dashed var(--color-border-strong);
+  border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-muted);
 }
 
-.recorder__info {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-3);
+.audio-preview__player {
+  width: 100%;
 }
 
-.recorder__label {
+.audio-preview__canvas {
+  display: block;
+  width: 100%;
+  height: 112px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.audio-preview__hint {
   color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-}
-
-.recorder__timer {
-  min-width: 4.5ch;
-  color: var(--color-text);
-  font-size: var(--font-size-lg);
-  font-variant-numeric: tabular-nums;
-  font-weight: var(--font-weight-semibold);
-  line-height: 1;
-}
-
-.recorder__timer.is-recording {
-  color: var(--color-recording);
-}
-
-.recorder__timer.is-recording::before {
-  content: "";
-  display: inline-block;
-  width: 0.55em;
-  height: 0.55em;
-  margin-right: 0.45em;
-  border-radius: 50%;
-  background: currentColor;
-  vertical-align: middle;
-  animation: recording-pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes recording-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-
-  50% {
-    opacity: 0.25;
-  }
+  font-size: var(--font-size-xs);
 }
 
 .alert {
@@ -493,6 +454,10 @@ button:disabled {
   flex: 1 1 260px;
   color: var(--color-text-subtle);
   font-size: var(--font-size-xs);
+}
+
+.form-note[data-state="error"] {
+  color: var(--color-danger);
 }
 
 /* ---------- Индикатор анализа ---------- */
@@ -1025,6 +990,90 @@ button:disabled {
   white-space: pre-wrap;
 }
 
+.video-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.video-result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.video-result__header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.video-result__title {
+  font-family: var(--font-family-heading);
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
+}
+
+.video-chapters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.video-chapter {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-left: 4px solid var(--color-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.video-chapter__time {
+  flex: 0 0 auto;
+  min-width: 4.5ch;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.5;
+}
+
+.video-chapter__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.video-chapter__title {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
+}
+
+.video-chapter__summary {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-relaxed);
+  overflow-wrap: anywhere;
+}
+
+.video-result__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
 /* ---------- История ---------- */
 
 .history-list {
@@ -1180,14 +1229,6 @@ button:disabled {
   }
 
   .upload-form__actions .btn--primary {
-    width: 100%;
-  }
-
-  .recorder {
-    align-items: stretch;
-  }
-
-  .recorder .btn {
     width: 100%;
   }
 

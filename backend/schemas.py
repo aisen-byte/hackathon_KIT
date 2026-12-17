@@ -148,3 +148,33 @@ class HistoryItem(BaseModel):
     teacher_name: str | None
     topic: str
     score: int = Field(ge=1, le=10)
+
+
+PlatformName = Literal["youtube", "vk", "rutube"]
+
+
+class VideoChapter(StrictModel):
+    start_seconds: int = Field(ge=0)
+    title: str = Field(min_length=1, max_length=200)
+    summary: str = Field(min_length=1, max_length=1200)
+
+
+class VideoSummaryContent(StrictModel):
+    summary: str = Field(min_length=1, max_length=3000)
+    key_points: list[str] = Field(min_length=1, max_length=12)
+    chapters: list[VideoChapter] = Field(min_length=1, max_length=12)
+
+
+class VideoSummaryRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class VideoSummaryResponse(BaseModel):
+    platform: PlatformName
+    source_url: str
+    title: str
+    duration_seconds: int | None = None
+    summary: str
+    key_points: list[str]
+    chapters: list[VideoChapter]
+    is_demo: bool = False

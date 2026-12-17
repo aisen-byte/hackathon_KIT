@@ -27,6 +27,9 @@
           <button type="button" class="nav-btn" data-nav-view="upload" aria-current="page">
             Новый разбор
           </button>
+          <button type="button" class="nav-btn" data-nav-view="video">
+            Конспект видео
+          </button>
           <button type="button" class="nav-btn" data-nav-view="history">История</button>
         </nav>
       </div>
@@ -95,22 +98,17 @@
                 Убрать
               </button>
             </div>
-          </div>
-
-          <div class="recorder" data-recorder>
-            <div class="recorder__info">
-              <span class="recorder__label">Или запишите занятие с микрофона</span>
-              <span
-                id="record-timer"
-                class="recorder__timer"
-                data-recording-state="idle"
-                role="timer"
-                aria-live="off"
-              >00:00</span>
+            <div id="audio-preview" class="audio-preview" hidden>
+              <audio id="audio-player" class="audio-preview__player" controls preload="metadata"></audio>
+              <canvas
+                id="audio-visualizer"
+                class="audio-preview__canvas"
+                width="640"
+                height="112"
+                aria-hidden="true"
+              ></canvas>
+              <p class="audio-preview__hint">Визуализатор реагирует на звук записи.</p>
             </div>
-            <button type="button" id="record-btn" class="btn btn--secondary" aria-pressed="false">
-              Начать запись
-            </button>
           </div>
 
           <div id="error-box" class="alert alert--error" role="alert" hidden></div>
@@ -145,7 +143,92 @@
         </section>
       </section>
 
-      <!-- ЭКРАН 2: отчёт -->
+      <!-- ЭКРАН 2: конспект видео -->
+      <section
+        id="view-video"
+        class="view"
+        data-view="video"
+        aria-labelledby="video-title"
+        tabindex="-1"
+        hidden
+      >
+        <header class="view-heading">
+          <p class="eyebrow">Конспект видео</p>
+          <h1 id="video-title" tabindex="-1">Конспект видео с таймкодами</h1>
+          <p class="view-lead">
+            Вставьте ссылку на YouTube, VK Video или RuTube — LessonLens распознает речь
+            и соберёт конспект с таймкодами для описания ролика.
+          </p>
+        </header>
+
+        <form id="video-form" class="card video-form" novalidate>
+          <div class="field">
+            <label class="field__label" for="video-url">Ссылка на видео</label>
+            <input
+              id="video-url"
+              class="field__control"
+              name="url"
+              type="url"
+              inputmode="url"
+              autocomplete="url"
+              maxlength="2048"
+              placeholder="https://www.youtube.com/watch?v=..."
+              aria-describedby="video-url-hint"
+              required
+            >
+            <span class="field__hint" id="video-url-hint">
+              Поддерживаются YouTube, VK Video и RuTube. Ролик должен быть доступен без входа.
+            </span>
+          </div>
+
+          <div id="video-error" class="alert alert--error" role="alert" hidden></div>
+
+          <div class="upload-form__actions">
+            <button type="submit" id="video-submit-btn" class="btn btn--primary">
+              Сделать конспект
+            </button>
+            <p class="form-note">
+              Аудио ролика передаётся в Groq Whisper, транскрипт — в LLM для конспекта.
+            </p>
+          </div>
+        </form>
+
+        <p id="video-status" class="state-message" role="status" hidden></p>
+
+        <article id="video-result" class="video-result" hidden>
+          <header class="card video-result__header">
+            <p class="eyebrow">
+              Конспект видео
+              <span id="video-platform" class="badge"></span>
+            </p>
+            <h2 id="video-result-title" class="video-result__title"></h2>
+            <p id="video-meta" class="muted"></p>
+          </header>
+
+          <section class="card report-section" aria-labelledby="video-summary-title">
+            <h2 id="video-summary-title" class="section-title">Краткое содержание</h2>
+            <p id="video-summary" class="panel-text"></p>
+          </section>
+
+          <section class="card report-section" aria-labelledby="video-points-title">
+            <h2 id="video-points-title" class="section-title">Ключевые тезисы</h2>
+            <ul id="video-key-points" class="panel-list"></ul>
+          </section>
+
+          <section class="card report-section" aria-labelledby="video-chapters-title">
+            <h2 id="video-chapters-title" class="section-title">Таймкоды глав</h2>
+            <ol id="video-chapters" class="video-chapters"></ol>
+            <div class="video-result__actions">
+              <button type="button" id="video-copy-btn" class="btn btn--secondary">
+                Скопировать для описания
+              </button>
+              <p id="video-copy-status" class="form-note" role="status" hidden></p>
+            </div>
+          </section>
+        </article>
+      </section>
+
+      <!-- ЭКРАН 3: отчёт -->
       <section
         id="view-report"
         class="view"
@@ -265,7 +348,7 @@
         </article>
       </section>
 
-      <!-- ЭКРАН 3: история -->
+      <!-- ЭКРАН 4: история -->
       <section
         id="view-history"
         class="view"

@@ -1,7 +1,7 @@
 /*
  * LessonLens — клиентская логика.
  * Разделы файла: конфигурация, DOM, API, утилиты, рендер отчёта, история,
- * загрузка файла, запись с микрофона, навигация и инициализация.
+ * загрузка файла и визуализатор, конспект видео, навигация и инициализация.
  */
 (() => {
   'use strict';
@@ -28,8 +28,15 @@
 
   const VIEW_TITLES = {
     upload: 'LessonLens — анализ учебных занятий',
+    video: 'LessonLens — конспект видео',
     report: 'LessonLens — отчёт о занятии',
     history: 'LessonLens — история разборов',
+  };
+
+  const PLATFORM_LABELS = {
+    youtube: 'YouTube',
+    vk: 'VK Video',
+    rutube: 'RuTube',
   };
 
   // API не отдаёт прогресс по шагам, поэтому этапы переключаются по таймеру.
@@ -40,13 +47,6 @@
   ];
   const LOADER_STAGE_DELAYS_MS = [1200, 11000];
 
-  const RECORDING_FORMATS = [
-    { mimeType: 'audio/webm;codecs=opus', extension: 'webm' },
-    { mimeType: 'audio/webm', extension: 'webm' },
-    { mimeType: 'audio/ogg;codecs=opus', extension: 'ogg' },
-    { mimeType: 'audio/mp4', extension: 'm4a' },
-  ];
-
   // ---------- DOM ----------
 
   const $ = (id) => document.getElementById(id);
@@ -55,11 +55,13 @@
     navButtons: Array.from(document.querySelectorAll('[data-nav-view]')),
     views: {
       upload: $('view-upload'),
+      video: $('view-video'),
       report: $('view-report'),
       history: $('view-history'),
     },
     headings: {
       upload: $('upload-title'),
+      video: $('video-title'),
       report: $('report-title'),
       history: $('history-title'),
     },
@@ -72,10 +74,26 @@
     selectedFileName: $('selected-file-name'),
     selectedFileMeta: $('selected-file-meta'),
     clearFileBtn: $('clear-file-btn'),
-    recordBtn: $('record-btn'),
-    recordTimer: $('record-timer'),
+    audioPreview: $('audio-preview'),
+    audioPlayer: $('audio-player'),
+    audioVisualizer: $('audio-visualizer'),
     errorBox: $('error-box'),
     analyzeBtn: $('analyze-btn'),
+
+    videoForm: $('video-form'),
+    videoUrl: $('video-url'),
+    videoSubmitBtn: $('video-submit-btn'),
+    videoError: $('video-error'),
+    videoStatus: $('video-status'),
+    videoResult: $('video-result'),
+    videoPlatform: $('video-platform'),
+    videoResultTitle: $('video-result-title'),
+    videoMeta: $('video-meta'),
+    videoSummary: $('video-summary'),
+    videoKeyPoints: $('video-key-points'),
+    videoChapters: $('video-chapters'),
+    videoCopyBtn: $('video-copy-btn'),
+    videoCopyStatus: $('video-copy-status'),
 
     loader: $('loader'),
     loaderStatus: $('loader-status'),
@@ -111,8 +129,10 @@
 
   const state = {
     view: 'upload',
-    selectedFile: null, // { file: File, source: 'upload' | 'recording' }
+    selectedFile: null,
     analyzing: false,
+    videoBusy: false,
+    videoResult: null,
     historyRequest: 0,
     reportRequest: 0,
   };
@@ -188,6 +208,12 @@
   const api = {
     analyze: (formData) =>
       request(`${API_BASE}/analyze`, { method: 'POST', body: formData }),
+    summarizeVideo: (url) =>
+      request(`${API_BASE}/video-summary`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      }),
     getHistory: () => request(`${API_BASE}/history`),
     getReport: (id) => request(`${API_BASE}/report/${encodeURIComponent(id)}`),
   };
@@ -215,22 +241,15 @@
     return String(value).padStart(2, '0');
   }
 
-  function formatClock(milliseconds) {
-    const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
-    const hours = Math.floor(totalSeconds / 3600);
-    const minutes = Math.floor((totalSeconds % 3600) / 60);
-    const seconds = totalSeconds % 60;
+  function formatTimestamp(totalSeconds) {
+    const safeSeconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const hours = Math.floor(safeSeconds / 3600);
+    const minutes = Math.floor((safeSeconds % 3600) / 60);
+    const seconds = safeSeconds % 60;
     if (hours > 0) {
       return `${hours}:${padNumber(minutes)}:${padNumber(seconds)}`;
     }
     return `${padNumber(minutes)}:${padNumber(seconds)}`;
-  }
-
-  function formatFileStamp(date) {
-    return (
-      `${date.getFullYear()}${padNumber(date.getMonth() + 1)}${padNumber(date.getDate())}` +
-      `-${padNumber(date.getHours())}${padNumber(date.getMinutes())}${padNumber(date.getSeconds())}`
-    );
   }
 
   function formatDateTime(value) {
@@ -266,11 +285,30 @@
     return match ? match[0] : '';
   }
 
-  function extensionForMime(mimeType) {
-    const value = String(mimeType || '').toLowerCase();
-    if (value.includes('ogg')) return 'ogg';
-    if (value.includes('mp4') || value.includes('m4a')) return 'm4a';
-    return 'webm';
+  async function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Ниже — запасной способ для браузеров без Clipboard API.
+      }
+    }
+    const textarea = createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.append(textarea);
+    textarea.select();
+    let copied = false;
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+    textarea.remove();
+    return copied;
   }
 
   function setStatusMessage(node, text, status = 'loading') {
@@ -719,7 +757,7 @@
     }
   }
 
-  // ---------- Экран загрузки: файл, анализ, микрофон ----------
+  // ---------- Экран загрузки: файл и визуализатор ----------
 
   function validateFile(file) {
     if (!file) return 'Файл не выбран.';
@@ -733,9 +771,21 @@
     return null;
   }
 
+  function isFileSelectionLocked() {
+    return state.analyzing;
+  }
+
   function updateAnalyzeButton() {
-    dom.analyzeBtn.disabled =
-      !state.selectedFile || state.analyzing || recorder.state !== 'idle';
+    dom.analyzeBtn.disabled = !state.selectedFile || state.analyzing;
+  }
+
+  function updateUploadControls() {
+    const locked = state.analyzing;
+    dom.fileInput.disabled = locked;
+    dom.dropZone.classList.toggle('is-disabled', locked);
+    dom.dropZone.setAttribute('aria-disabled', String(locked));
+    dom.clearFileBtn.disabled = locked;
+    updateAnalyzeButton();
   }
 
   function renderSelectedFile() {
@@ -745,15 +795,13 @@
       dom.selectedFileMeta.textContent = '';
       return;
     }
-    const { file, source } = state.selectedFile;
-    dom.selectedFileName.textContent = file.name;
-    dom.selectedFileMeta.textContent =
-      `${formatBytes(file.size)}${source === 'recording' ? ' · запись с микрофона' : ''}`;
+    dom.selectedFileName.textContent = state.selectedFile.name;
+    dom.selectedFileMeta.textContent = formatBytes(state.selectedFile.size);
     dom.selectedFile.hidden = false;
   }
 
-  function setSelectedFile(file, source) {
-    state.selectedFile = { file, source };
+  function setSelectedFile(file) {
+    state.selectedFile = file;
     renderSelectedFile();
     updateAnalyzeButton();
   }
@@ -761,6 +809,7 @@
   function clearSelectedFile() {
     state.selectedFile = null;
     dom.fileInput.value = '';
+    hideAudioPreview();
     renderSelectedFile();
     updateAnalyzeButton();
   }
@@ -774,18 +823,168 @@
       return;
     }
     hideUploadError();
-    setSelectedFile(file, 'upload');
+    setSelectedFile(file);
+    showAudioPreview(file);
+  }
+
+  const visualizer = {
+    audioContext: null,
+    analyser: null,
+    source: null,
+    frequencyData: null,
+    rafId: null,
+    objectUrl: null,
+  };
+
+  function ensureAudioGraph() {
+    if (visualizer.analyser || visualizer.unavailable) return;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      visualizer.unavailable = true;
+      return;
+    }
+    try {
+      const context = new AudioCtx();
+      const source = context.createMediaElementSource(dom.audioPlayer);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 128;
+      analyser.smoothingTimeConstant = 0.78;
+      source.connect(analyser);
+      analyser.connect(context.destination);
+      visualizer.audioContext = context;
+      visualizer.analyser = analyser;
+      visualizer.source = source;
+      visualizer.frequencyData = new Uint8Array(analyser.frequencyBinCount);
+    } catch {
+      visualizer.unavailable = true;
+      visualizer.audioContext = null;
+      visualizer.analyser = null;
+      visualizer.source = null;
+      visualizer.frequencyData = null;
+    }
+  }
+
+  function drawVisualizer() {
+    const canvas = dom.audioVisualizer;
+    const ctx = canvas.getContext && canvas.getContext('2d');
+    if (!ctx) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(1, Math.round(rect.width));
+    const height = Math.max(1, Math.round(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (
+      canvas.width !== Math.round(width * dpr) ||
+      canvas.height !== Math.round(height * dpr)
+    ) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const styles = window.getComputedStyle(document.documentElement);
+    ctx.fillStyle = styles.getPropertyValue('--color-primary').trim() || '#1f5eff';
+
+    const data = visualizer.frequencyData;
+    if (data && visualizer.analyser) {
+      visualizer.analyser.getByteFrequencyData(data);
+    }
+
+    const bars = 40;
+    const gap = 2;
+    const barWidth = Math.max(2, (width - gap * (bars - 1)) / bars);
+    const maxHeight = height - 4;
+
+    for (let index = 0; index < bars; index += 1) {
+      let magnitude = 0;
+      if (data && data.length) {
+        const usable = Math.max(1, Math.floor(data.length * 0.75));
+        const start = Math.floor((index / bars) * usable);
+        const end = Math.max(start + 1, Math.floor(((index + 1) / bars) * usable));
+        let sum = 0;
+        let count = 0;
+        for (let bin = start; bin < Math.min(end, usable); bin += 1) {
+          sum += data[bin];
+          count += 1;
+        }
+        if (count > 0) magnitude = sum / count / 255;
+      }
+      const barHeight = Math.max(2, Math.round(magnitude * maxHeight));
+      const x = index * (barWidth + gap);
+      ctx.globalAlpha = 0.3 + magnitude * 0.7;
+      ctx.fillRect(x, height - barHeight, barWidth, barHeight);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawVisualizerIdle() {
+    if (visualizer.frequencyData) visualizer.frequencyData.fill(0);
+    drawVisualizer();
+  }
+
+  function stopVisualizerLoop() {
+    if (visualizer.rafId !== null) {
+      window.cancelAnimationFrame(visualizer.rafId);
+      visualizer.rafId = null;
+    }
+  }
+
+  function startVisualizerLoop() {
+    ensureAudioGraph();
+    if (!visualizer.analyser) return;
+    if (visualizer.audioContext && visualizer.audioContext.state === 'suspended') {
+      visualizer.audioContext.resume().catch(() => {});
+    }
+    if (visualizer.rafId !== null) return;
+    const frame = () => {
+      drawVisualizer();
+      visualizer.rafId = window.requestAnimationFrame(frame);
+    };
+    visualizer.rafId = window.requestAnimationFrame(frame);
+  }
+
+  function showAudioPreview(file) {
+    if (visualizer.objectUrl) {
+      pauseAudioPreview();
+      URL.revokeObjectURL(visualizer.objectUrl);
+      visualizer.objectUrl = null;
+    }
+    visualizer.objectUrl = URL.createObjectURL(file);
+    dom.audioPlayer.src = visualizer.objectUrl;
+    dom.audioPreview.hidden = false;
+    ensureAudioGraph();
+    dom.audioVisualizer.hidden = !visualizer.analyser;
+    drawVisualizerIdle();
+  }
+
+  function pauseAudioPreview() {
+    dom.audioPlayer.pause();
+    stopVisualizerLoop();
+    drawVisualizerIdle();
+  }
+
+  function hideAudioPreview() {
+    pauseAudioPreview();
+    if (visualizer.objectUrl) {
+      URL.revokeObjectURL(visualizer.objectUrl);
+      visualizer.objectUrl = null;
+    }
+    dom.audioPlayer.removeAttribute('src');
+    dom.audioPlayer.load();
+    dom.audioPreview.hidden = true;
   }
 
   function beginAnalysisUi() {
     state.analyzing = true;
     hideUploadError();
+    pauseAudioPreview();
     dom.uploadForm.hidden = true;
     dom.loader.hidden = false;
     dom.navButtons.forEach((button) => {
       button.disabled = true;
     });
-    updateRecorderUi();
+    updateUploadControls();
     startLoader();
   }
 
@@ -797,24 +996,20 @@
     dom.navButtons.forEach((button) => {
       button.disabled = false;
     });
-    updateRecorderUi();
+    updateUploadControls();
   }
 
   async function handleAnalyzeSubmit(event) {
     event.preventDefault();
     if (state.analyzing) return;
 
-    if (recorder.state !== 'idle') {
-      showUploadError('Сначала остановите запись с микрофона.');
-      return;
-    }
     if (!state.selectedFile) {
-      showUploadError('Выберите аудиофайл или запишите занятие с микрофона.');
+      showUploadError('Выберите аудиофайл занятия.');
       return;
     }
 
     const formData = new FormData();
-    formData.append('file', state.selectedFile.file, state.selectedFile.file.name);
+    formData.append('file', state.selectedFile, state.selectedFile.name);
     const teacherName = dom.teacherName.value.trim();
     if (teacherName) formData.append('teacher_name', teacherName);
 
@@ -834,262 +1029,167 @@
     }
   }
 
-  const recorder = {
-    state: 'idle', // idle | starting | recording | stopping
-    mediaRecorder: null,
-    stream: null,
-    chunks: [],
-    startedAt: 0,
-    timerId: null,
-    session: 0,
-    extension: 'webm',
-    discard: false,
-  };
+  // ---------- Конспект видео ----------
 
-  function isFileSelectionLocked() {
-    return state.analyzing || recorder.state !== 'idle';
+  function showVideoError(message) {
+    dom.videoError.textContent = message;
+    dom.videoError.hidden = false;
   }
 
-  function updateRecorderUi() {
-    const recordState = recorder.state;
-    const locked = isFileSelectionLocked();
-
-    let label = 'Начать запись';
-    if (recordState === 'starting') label = 'Запуск записи...';
-    else if (recordState === 'recording') label = 'Остановить запись';
-    else if (recordState === 'stopping') label = 'Сохранение...';
-
-    dom.recordBtn.textContent = label;
-    dom.recordBtn.disabled =
-      state.analyzing || recordState === 'starting' || recordState === 'stopping';
-    dom.recordBtn.setAttribute('aria-pressed', String(recordState === 'recording'));
-
-    dom.recordTimer.classList.toggle('is-recording', recordState === 'recording');
-    dom.recordTimer.dataset.recordingState = recordState;
-
-    dom.fileInput.disabled = locked;
-    dom.dropZone.classList.toggle('is-disabled', locked);
-    dom.dropZone.setAttribute('aria-disabled', String(locked));
-    dom.clearFileBtn.disabled = state.analyzing || recordState !== 'idle';
-
-    updateAnalyzeButton();
+  function hideVideoError() {
+    dom.videoError.textContent = '';
+    dom.videoError.hidden = true;
   }
 
-  function stopRecorderStream() {
-    if (!recorder.stream) return;
-    recorder.stream.getTracks().forEach((track) => track.stop());
-    recorder.stream = null;
+  function setVideoBusy(busy) {
+    state.videoBusy = busy;
+    dom.videoSubmitBtn.disabled = busy;
+    dom.videoSubmitBtn.textContent = busy ? 'Составляем конспект...' : 'Сделать конспект';
+    dom.videoUrl.disabled = busy;
   }
 
-  function stopRecordTimer() {
-    if (recorder.timerId !== null) {
-      window.clearInterval(recorder.timerId);
-      recorder.timerId = null;
+  function renderVideoSummary(data) {
+    const report = data && typeof data === 'object' ? data : {};
+    state.videoResult = report;
+
+    const platform = PLATFORM_LABELS[report.platform] || report.platform || 'Видео';
+    dom.videoPlatform.textContent = platform;
+    dom.videoPlatform.dataset.tone = 'success';
+    dom.videoResultTitle.textContent =
+      typeof report.title === 'string' && report.title.trim()
+        ? report.title
+        : 'Конспект видео';
+
+    const metaParts = [platform];
+    const durationSeconds = Number(report.duration_seconds);
+    if (Number.isFinite(durationSeconds) && durationSeconds > 0) {
+      metaParts.push(`Длительность ${formatTimestamp(durationSeconds)}`);
     }
-  }
+    if (report.is_demo) metaParts.push('демо-режим');
+    dom.videoMeta.textContent = metaParts.join(' · ');
 
-  function updateRecordTimer() {
-    dom.recordTimer.textContent = formatClock(Date.now() - recorder.startedAt);
-  }
+    dom.videoSummary.textContent =
+      typeof report.summary === 'string' && report.summary.trim()
+        ? report.summary
+        : 'Краткое содержание отсутствует.';
 
-  function resetRecorderState() {
-    stopRecordTimer();
-    stopRecorderStream();
-    recorder.mediaRecorder = null;
-    recorder.chunks = [];
-    recorder.state = 'idle';
-    recorder.discard = false;
-  }
-
-  function recordingErrorMessage(error) {
-    switch (error && error.name) {
-      case 'NotAllowedError':
-      case 'SecurityError':
-        return 'Доступ к микрофону запрещён. Разрешите доступ в настройках браузера и попробуйте снова.';
-      case 'NotFoundError':
-      case 'DevicesNotFoundError':
-        return 'Микрофон не найден. Подключите устройство и попробуйте снова.';
-      case 'NotReadableError':
-        return 'Не удалось получить доступ к микрофону: устройство занято другим приложением.';
-      default:
-        return 'Не удалось начать запись с микрофона. Проверьте разрешения браузера.';
-    }
-  }
-
-  function handleRecorderStop() {
-    stopRecordTimer();
-    stopRecorderStream();
-
-    const discard = recorder.discard;
-    const chunks = recorder.chunks;
-    const extension = recorder.extension;
-
-    recorder.mediaRecorder = null;
-    recorder.chunks = [];
-    recorder.discard = false;
-    recorder.state = 'idle';
-    updateRecorderUi();
-
-    if (discard) return;
-
-    if (!chunks.length) {
-      showUploadError('Запись получилась пустой. Попробуйте ещё раз.');
-      return;
+    const points = Array.isArray(report.key_points)
+      ? report.key_points.filter((item) => typeof item === 'string' && item.trim())
+      : [];
+    dom.videoKeyPoints.replaceChildren();
+    if (points.length) {
+      points.forEach((point) => dom.videoKeyPoints.append(createElement('li', '', point)));
+    } else {
+      dom.videoKeyPoints.append(createElement('li', '', 'Тезисы не найдены.'));
     }
 
-    const mimeType = (chunks[0] && chunks[0].type) || 'audio/webm';
-    const blob = new Blob(chunks, { type: mimeType });
-    if (blob.size === 0) {
-      showUploadError('Запись получилась пустой. Попробуйте ещё раз.');
-      return;
-    }
-
-    const file = new File(
-      [blob],
-      `zapis-${formatFileStamp(new Date())}.${extension || extensionForMime(mimeType)}`,
-      { type: mimeType },
-    );
-    const validationError = validateFile(file);
-    if (validationError) {
-      showUploadError(validationError);
-      return;
-    }
-
-    hideUploadError();
-    setSelectedFile(file, 'recording');
-  }
-
-  async function startRecording() {
-    if (state.analyzing || recorder.state !== 'idle') return;
-
-    if (
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== 'function' ||
-      typeof window.MediaRecorder === 'undefined'
-    ) {
-      showUploadError(
-        'Запись с микрофона не поддерживается этим браузером. Загрузите аудиофайл.',
+    dom.videoChapters.replaceChildren();
+    const chapters = Array.isArray(report.chapters)
+      ? report.chapters.filter((chapter) => chapter && typeof chapter === 'object')
+      : [];
+    chapters.forEach((chapter) => {
+      const item = createElement('li', 'video-chapter');
+      item.append(
+        createElement('span', 'video-chapter__time', formatTimestamp(chapter.start_seconds)),
       );
-      return;
-    }
+      const body = createElement('div', 'video-chapter__body');
+      body.append(
+        createElement(
+          'h3',
+          'video-chapter__title',
+          typeof chapter.title === 'string' && chapter.title.trim()
+            ? chapter.title
+            : 'Глава',
+        ),
+      );
+      if (typeof chapter.summary === 'string' && chapter.summary.trim()) {
+        body.append(createElement('p', 'video-chapter__summary', chapter.summary));
+      }
+      item.append(body);
+      dom.videoChapters.append(item);
+    });
 
-    hideUploadError();
-    const session = ++recorder.session;
-    recorder.state = 'starting';
-    recorder.discard = false;
-    updateRecorderUi();
+    dom.videoCopyStatus.hidden = true;
+    dom.videoCopyStatus.textContent = '';
+    dom.videoResult.hidden = false;
+  }
 
-    let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (error) {
-      if (session !== recorder.session) return;
-      recorder.state = 'idle';
-      updateRecorderUi();
-      showUploadError(recordingErrorMessage(error));
-      return;
-    }
-
-    if (session !== recorder.session || recorder.state !== 'starting') {
-      stream.getTracks().forEach((track) => track.stop());
-      return;
-    }
-
-    let mediaRecorder;
-    let format = null;
-    try {
-      format =
-        RECORDING_FORMATS.find((item) =>
-          window.MediaRecorder.isTypeSupported(item.mimeType),
-        ) || null;
-      mediaRecorder = format
-        ? new window.MediaRecorder(stream, { mimeType: format.mimeType })
-        : new window.MediaRecorder(stream);
-    } catch {
-      stream.getTracks().forEach((track) => track.stop());
-      recorder.state = 'idle';
-      updateRecorderUi();
-      showUploadError('Не удалось запустить запись с микрофона. Попробуйте загрузить аудиофайл.');
-      return;
-    }
-
-    recorder.stream = stream;
-    recorder.mediaRecorder = mediaRecorder;
-    recorder.chunks = [];
-    recorder.extension = extensionForMime(
-      mediaRecorder.mimeType || (format ? format.mimeType : ''),
+  function buildVideoDescription(data) {
+    const report = data && typeof data === 'object' ? data : {};
+    const lines = [];
+    lines.push(
+      typeof report.title === 'string' && report.title.trim() ? report.title : 'Конспект видео',
+      '',
+      typeof report.summary === 'string' ? report.summary : '',
+      '',
     );
 
-    mediaRecorder.addEventListener('dataavailable', (event) => {
-      if (event.data && event.data.size > 0) recorder.chunks.push(event.data);
-    });
-    mediaRecorder.addEventListener('error', () => {
-      recorder.discard = true;
-      showUploadError('Во время записи произошла ошибка. Попробуйте ещё раз.');
-    });
-    mediaRecorder.addEventListener('stop', handleRecorderStop);
-
-    try {
-      mediaRecorder.start();
-    } catch {
-      resetRecorderState();
-      updateRecorderUi();
-      showUploadError('Не удалось запустить запись с микрофона. Попробуйте ещё раз.');
-      return;
+    const points = Array.isArray(report.key_points)
+      ? report.key_points.filter((item) => typeof item === 'string' && item.trim())
+      : [];
+    if (points.length) {
+      lines.push('Ключевые тезисы:');
+      points.forEach((point) => lines.push(`• ${point}`));
+      lines.push('');
     }
 
-    recorder.state = 'recording';
-    recorder.startedAt = Date.now();
-    dom.recordTimer.textContent = '00:00';
-    stopRecordTimer();
-    recorder.timerId = window.setInterval(updateRecordTimer, 250);
-    updateRecorderUi();
+    const chapters = Array.isArray(report.chapters)
+      ? report.chapters.filter((chapter) => chapter && typeof chapter === 'object')
+      : [];
+    if (chapters.length) {
+      lines.push('Таймкоды:');
+      chapters.forEach((chapter) => {
+        const title =
+          typeof chapter.title === 'string' && chapter.title.trim() ? chapter.title : 'Глава';
+        lines.push(`${formatTimestamp(chapter.start_seconds)} — ${title}`);
+      });
+    }
+    return lines.join('\n').trim();
   }
 
-  function stopRecording() {
-    if (recorder.state !== 'recording') return;
-    const mediaRecorder = recorder.mediaRecorder;
-    if (!mediaRecorder || mediaRecorder.state === 'inactive') {
-      resetRecorderState();
-      stopRecorderStream();
-      updateRecorderUi();
+  async function handleVideoSubmit(event) {
+    event.preventDefault();
+    if (state.videoBusy) return;
+
+    const url = dom.videoUrl.value.trim();
+    if (!url) {
+      showVideoError('Вставьте ссылку на видео YouTube, VK Video или RuTube.');
+      dom.videoUrl.focus();
       return;
     }
 
-    recorder.state = 'stopping';
-    stopRecordTimer();
-    updateRecorderUi();
+    hideVideoError();
+    dom.videoResult.hidden = true;
+    dom.videoCopyStatus.hidden = true;
+    setVideoBusy(true);
+    setStatusMessage(
+      dom.videoStatus,
+      'Загружаем видео, распознаём речь и составляем конспект...',
+      'loading',
+    );
 
     try {
-      mediaRecorder.stop();
-    } catch {
-      resetRecorderState();
-      updateRecorderUi();
-      showUploadError('Не удалось сохранить запись. Попробуйте ещё раз.');
+      const data = await api.summarizeVideo(url);
+      renderVideoSummary(data);
+      setStatusMessage(dom.videoStatus, '');
+    } catch (error) {
+      setStatusMessage(dom.videoStatus, '');
+      showVideoError(
+        errorMessage(error, 'Не удалось составить конспект видео. Попробуйте ещё раз.'),
+      );
+    } finally {
+      setVideoBusy(false);
     }
   }
 
-  function cancelRecording() {
-    if (recorder.state === 'idle') return;
-
-    recorder.session += 1; // отменяет незавершённый запрос getUserMedia
-    recorder.discard = true;
-    stopRecordTimer();
-
-    const mediaRecorder = recorder.mediaRecorder;
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-      recorder.state = 'stopping';
-      try {
-        mediaRecorder.stop();
-      } catch {
-        resetRecorderState();
-        updateRecorderUi();
-      }
-      return;
-    }
-
-    resetRecorderState();
-    updateRecorderUi();
+  async function handleVideoCopy() {
+    if (!state.videoResult) return;
+    const copied = await copyText(buildVideoDescription(state.videoResult));
+    dom.videoCopyStatus.hidden = false;
+    dom.videoCopyStatus.dataset.state = copied ? 'success' : 'error';
+    dom.videoCopyStatus.textContent = copied
+      ? 'Конспект скопирован — вставьте его в описание ролика.'
+      : 'Не удалось скопировать. Выделите текст конспекта вручную.';
   }
 
   // ---------- Навигация между экранами ----------
@@ -1098,7 +1198,7 @@
     if (!dom.views[name]) return;
 
     if (state.view === 'upload' && name !== 'upload') {
-      cancelRecording();
+      pauseAudioPreview();
     }
     if (name !== 'report') {
       state.reportRequest += 1; // отменяет устаревший ответ открытия отчёта
@@ -1183,13 +1283,24 @@
       if (file) handlePickedFile(file);
     });
 
-    dom.recordBtn.addEventListener('click', () => {
-      if (recorder.state === 'idle') {
-        startRecording();
-      } else if (recorder.state === 'recording') {
-        stopRecording();
-      }
+    dom.audioPlayer.addEventListener('play', startVisualizerLoop);
+    dom.audioPlayer.addEventListener('pause', () => {
+      stopVisualizerLoop();
+      drawVisualizerIdle();
     });
+    dom.audioPlayer.addEventListener('ended', () => {
+      stopVisualizerLoop();
+      drawVisualizerIdle();
+    });
+    dom.audioPlayer.addEventListener('loadedmetadata', () => {
+      if (dom.audioPlayer.paused) drawVisualizerIdle();
+    });
+    window.addEventListener('resize', () => {
+      if (!dom.audioPreview.hidden && dom.audioPlayer.paused) drawVisualizerIdle();
+    });
+
+    dom.videoForm.addEventListener('submit', handleVideoSubmit);
+    dom.videoCopyBtn.addEventListener('click', handleVideoCopy);
 
     dom.roleSwitcher.addEventListener('click', (event) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -1244,7 +1355,9 @@
       showView('upload', { focus: true });
     });
 
-    window.addEventListener('pagehide', cancelRecording);
+    window.addEventListener('pagehide', () => {
+      pauseAudioPreview();
+    });
   }
 
   function initTelegram() {
@@ -1258,7 +1371,7 @@
     initTelegram();
     bindEvents();
     setRole('teacher');
-    updateRecorderUi();
+    updateUploadControls();
     renderSelectedFile();
     showView('upload');
   }

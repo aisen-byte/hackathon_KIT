@@ -28,7 +28,16 @@ from backend.demo_service import (  # noqa: E402
     build_demo_analysis,
     build_demo_transcription,
 )
-from backend.schemas import HistoryItem, ReportResponse  # noqa: E402
+from backend.schemas import (  # noqa: E402
+    HistoryItem,
+    ReportResponse,
+    VideoSummaryRequest,
+    VideoSummaryResponse,
+)
+from backend.video_service import (  # noqa: E402
+    VideoServiceError,
+    summarize_video_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +169,18 @@ def analyze_lesson(
     finally:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
+
+
+@app.post(
+    "/api/video-summary",
+    response_model=VideoSummaryResponse,
+    summary="Построить конспект видео с таймкодами по ссылке",
+)
+def create_video_summary(payload: VideoSummaryRequest) -> VideoSummaryResponse:
+    try:
+        return summarize_video_url(payload.url)
+    except VideoServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @app.get(
