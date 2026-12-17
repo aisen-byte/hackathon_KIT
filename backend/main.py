@@ -21,7 +21,12 @@ from backend import database  # noqa: E402
 from backend.ai_service import (  # noqa: E402
     AIServiceError,
     analyze_transcript,
+    has_groq_api_key,
     transcribe_audio,
+)
+from backend.demo_service import (  # noqa: E402
+    build_demo_analysis,
+    build_demo_transcription,
 )
 from backend.schemas import HistoryItem, ReportResponse  # noqa: E402
 
@@ -136,10 +141,14 @@ def analyze_lesson(
     tmp_path: Path | None = None
     try:
         tmp_path = _save_upload(file, extension)
-        transcription = transcribe_audio(tmp_path, filename)
-        analysis = analyze_transcript(
-            transcription.text, transcription.duration_seconds
-        )
+        if has_groq_api_key():
+            transcription = transcribe_audio(tmp_path, filename)
+            analysis = analyze_transcript(
+                transcription.text, transcription.duration_seconds
+            )
+        else:
+            transcription = build_demo_transcription()
+            analysis = build_demo_analysis()
         return database.save_report(
             filename=filename,
             teacher_name=normalized_name,

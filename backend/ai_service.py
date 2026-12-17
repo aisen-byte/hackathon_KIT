@@ -92,10 +92,19 @@ JSON Schema:
 """
 
 
+def get_groq_api_key() -> str:
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    return "" if api_key == "gsk_your_key_here" else api_key
+
+
+def has_groq_api_key() -> bool:
+    return bool(get_groq_api_key())
+
+
 @lru_cache(maxsize=1)
 def _get_client() -> Groq:
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if not api_key or api_key == "gsk_your_key_here":
+    api_key = get_groq_api_key()
+    if not api_key:
         raise AIServiceError(
             "GROQ_API_KEY не задан. Скопируйте .env.example в .env и укажите ключ Groq API.",
             status_code=503,
