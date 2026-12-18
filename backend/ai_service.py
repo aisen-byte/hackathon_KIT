@@ -11,7 +11,9 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from backend import gigachat_service
 from backend.schemas import (
+    AIServiceError,
     LessonAnalysis,
     Tempo,
     TempoRating,
@@ -21,20 +23,11 @@ from backend.schemas import (
 
 logger = logging.getLogger(__name__)
 
-# Лимит размера аудио — 25 МБ (ограничение бесплатного тарифа GigaChat API).
 TEMPO_NORMAL_MIN = 100
 TEMPO_NORMAL_MAX = 140
 MAX_WORDS_PER_MINUTE = 600
 
 _WORD_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+(?:[-'][0-9A-Za-zА-Яа-яЁё]+)*")
-
-
-class AIServiceError(Exception):
-    """Ошибка обращения к ИИ с понятным пользователю сообщением и HTTP-статусом."""
-
-    def __init__(self, message: str, status_code: int = 502) -> None:
-        super().__init__(message)
-        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -107,8 +100,6 @@ JSON Schema:
 
 def has_ai_api_key() -> bool:
     """Есть ли ключ GigaChat (иначе сервер работает в демо-режиме)."""
-    from backend import gigachat_service
-
     return gigachat_service.has_credentials()
 
 
@@ -129,8 +120,6 @@ def _wav_duration(audio_path: Path) -> float | None:
 
 def transcribe_audio(audio_path: Path, filename: str) -> TranscriptionResult:
     """Распознаёт русскую речь через GigaChat Audio."""
-    from backend import gigachat_service
-
     result = gigachat_service.transcribe_audio(audio_path, filename)
     text = (result.transcript or "").strip()
     if not text:
@@ -200,19 +189,42 @@ def _parse_structured(raw: str, model_type: type[_ModelT]) -> _ModelT:
     return model_type.model_validate_json(text)
 
 
-def _parse_analysis(raw: str) -> LessonAnalysis:
-    return _parse_structured(raw, LessonAnalysis)
-
-
-def _call_llm(
+def _call_structured(
     messages: list[dict[str, str]],
+    model_type: type[_ModelT],
     *,
-    schema: dict[str, object],
     max_tokens: int = 4096,
-) -> str:
-    from backend import gigachat_service
-
-    return gigachat_service.chat_json(messages, schema, max_tokens=max_tokens)
+) -> _ModelT:
+    """Вызывает LLM и валидирует JSON; при ошибке делает одну повторную попытку."""
+    for attempt in range(2):
+        content = gigachat_service.chat_json(
+            messages,
+            model_type.model_json_schema(),
+            max_tokens=max_tokens,
+        )
+        try:
+            return _parse_structured(content, model_type)
+        except (ValueError, ValidationError) as exc:
+            logger.warning(
+                "Ответ LLM не прошёл валидацию (попытка %s): %s", attempt + 1, exc
+            )
+            if attempt == 1:
+                raise AIServiceError(
+                    "ИИ вернул ответ в неверном формате. Повторите попытку позже."
+                ) from exc
+            if content.strip():
+                messages.append({"role": "assistant", "content": content})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "Предыдущий ответ не прошёл проверку схемы: "
+                        f"{str(exc)[:1000]}. Верни только исправленный JSON-объект "
+                        "по той же схеме, без Markdown и пояснений."
+                    ),
+                }
+            )
+    raise AssertionError("недостижимо")
 
 
 def analyze_transcript(
@@ -227,34 +239,7 @@ def analyze_transcript(
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": _build_user_prompt(transcript, stats)},
     ]
-
-    schema = LessonAnalysis.model_json_schema()
-    for attempt in range(2):
-        content = _call_llm(messages, schema=schema)
-        try:
-            analysis = _parse_analysis(content)
-            break
-        except (ValueError, ValidationError) as exc:
-            logger.warning(
-                "Ответ LLM не прошёл валидацию (попытка %s): %s", attempt + 1, exc
-            )
-            if attempt == 1:
-                raise AIServiceError(
-                    "ИИ вернул ответ в неверном формате. Повторите попытку позже."
-                ) from exc
-
-            if content.strip():
-                messages.append({"role": "assistant", "content": content})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "Предыдущий ответ не прошёл проверку схемы: "
-                        f"{str(exc)[:1000]}. Верни только исправленный JSON-объект "
-                        "по той же схеме, без Markdown и пояснений."
-                    ),
-                }
-            )
+    analysis = _call_structured(messages, LessonAnalysis)
 
     if stats is not None:
         analysis.speech_metrics.tempo = Tempo(
@@ -377,39 +362,7 @@ def summarize_video_transcript(
         {"role": "system", "content": VIDEO_SUMMARY_PROMPT},
         {"role": "user", "content": _build_video_prompt(blocks, duration_seconds)},
     ]
-
-    schema = VideoSummaryContent.model_json_schema()
-    parsed: VideoSummaryContent | None = None
-    for attempt in range(2):
-        content = _call_llm(messages, schema=schema)
-        try:
-            parsed = _parse_structured(content, VideoSummaryContent)
-            break
-        except (ValueError, ValidationError) as exc:
-            logger.warning(
-                "Ответ LLM для конспекта видео не прошёл валидацию (попытка %s): %s",
-                attempt + 1,
-                exc,
-            )
-            if attempt == 1:
-                raise AIServiceError(
-                    "ИИ вернул конспект видео в неверном формате. Попробуйте позже."
-                ) from exc
-            if content.strip():
-                messages.append({"role": "assistant", "content": content})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "Предыдущий ответ не прошёл проверку схемы: "
-                        f"{str(exc)[:1000]}. Верни только исправленный JSON-объект "
-                        "по той же схеме, без Markdown и пояснений."
-                    ),
-                }
-            )
-
-    if parsed is None:
-        raise AIServiceError("ИИ не вернул конспект видео. Попробуйте позже.")
+    parsed = _call_structured(messages, VideoSummaryContent)
 
     summary = " ".join(parsed.summary.split()) or "Краткое содержание видео."
     key_points = [

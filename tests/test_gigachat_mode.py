@@ -8,10 +8,15 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend.ai_service import AIServiceError, _estimated_video_blocks
+from backend.ai_service import (
+    AIServiceError,
+    _estimated_video_blocks,
+    summarize_video_transcript,
+)
 from backend.demo_service import build_demo_analysis
 from backend.gigachat_service import AudioTranscript
 from backend.main import app
+from backend.schemas import VideoChapter, VideoSummaryContent
 
 GIGACHAT_TRANSCRIPT = "Здравствуйте, ребята. Сегодня разберём циклы."
 GIGACHAT_ANALYSIS = build_demo_analysis().model_dump_json()
@@ -88,6 +93,22 @@ class GigaChatModeTestCase(unittest.TestCase):
         starts = [start for start, _ in blocks]
         self.assertEqual(starts, sorted(set(starts)))
         self.assertLessEqual(max(starts), 160)
+
+    def test_video_summary_uses_gigachat(self) -> None:
+        content = VideoSummaryContent(
+            summary="Кратко о видео.",
+            key_points=["Первый тезис."],
+            chapters=[VideoChapter(start_seconds=0, title="Начало", summary="Вступление.")],
+        )
+        with patch(
+            "backend.gigachat_service.chat_json",
+            return_value=content.model_dump_json(),
+        ) as chat_mock:
+            result = summarize_video_transcript(" ".join(["слово"] * 400), 160.0)
+
+        self.assertEqual(result.summary, "Кратко о видео.")
+        self.assertEqual(result.chapters[0].start_seconds, 0)
+        chat_mock.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -7,12 +7,14 @@ import os
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 import httpx
 from pydantic import BaseModel
 
-from backend.ai_service import AIServiceError
+from backend.schemas import AIServiceError
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +58,25 @@ def _verify() -> str | bool:
     return str(_CA_BUNDLE) if _CA_BUNDLE.is_file() else True
 
 
+@contextmanager
+def _client() -> Iterator[httpx.Client]:
+    """HTTP-клиент GigaChat с переводом сетевых ошибок в AIServiceError."""
+    try:
+        with httpx.Client(timeout=300.0, verify=_verify()) as client:
+            yield client
+    except httpx.TimeoutException as exc:
+        raise AIServiceError(
+            "GigaChat не ответил вовремя. Повторите попытку позже.",
+            status_code=504,
+        ) from exc
+    except httpx.HTTPError as exc:
+        logger.warning("Сетевая ошибка GigaChat: %s", exc)
+        raise AIServiceError(
+            "Не удалось подключиться к GigaChat. Проверьте интернет-соединение.",
+            status_code=502,
+        ) from exc
+
+
 def _get_token() -> str:
     global _token
     with _token_lock:
@@ -67,8 +88,8 @@ def _get_token() -> str:
                 "GIGACHAT_CREDENTIALS не задан. Укажите ключ GigaChat в файле .env.",
                 status_code=503,
             )
-        try:
-            response = httpx.post(
+        with _client() as client:
+            response = client.post(
                 _OAUTH_URL,
                 headers={
                     "Authorization": f"Basic {credentials}",
@@ -78,18 +99,7 @@ def _get_token() -> str:
                 },
                 data={"scope": os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS")},
                 timeout=30.0,
-                verify=_verify(),
             )
-        except httpx.TimeoutException as exc:
-            raise AIServiceError(
-                "GigaChat не ответил вовремя. Повторите попытку позже.",
-                status_code=504,
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise AIServiceError(
-                "Не удалось подключиться к GigaChat. Проверьте интернет-соединение.",
-                status_code=502,
-            ) from exc
         if response.status_code != 200:
             logger.warning("GigaChat OAuth вернул код %s", response.status_code)
             raise AIServiceError(
@@ -157,16 +167,15 @@ def _raise_for_status(response: httpx.Response, stage: str) -> None:
     )
 
 
-def _chat(
+def chat_json(
     messages: list[dict[str, object]],
     schema: dict[str, object],
     *,
-    model: str | None = None,
     max_tokens: int = 4096,
     stage: str = "analysis",
 ) -> str:
     payload = {
-        "model": model or os.getenv("GIGACHAT_MODEL", DEFAULT_MODEL),
+        "model": os.getenv("GIGACHAT_MODEL", DEFAULT_MODEL),
         "messages": messages,
         "response_format": {
             "type": "json_schema",
@@ -176,59 +185,35 @@ def _chat(
         "temperature": 0.2,
         "max_tokens": max_tokens,
     }
-    try:
-        with httpx.Client(timeout=300.0, verify=_verify()) as client:
-            response = None
-            for attempt in range(2):
-                response = client.post(
-                    f"{_API_URL}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {_get_token()}",
-                        "Accept": "application/json",
-                    },
-                    json=payload,
-                )
-                if response.status_code == 401 and attempt == 0:
-                    _invalidate_token()
-                    continue
-                break
-    except httpx.TimeoutException as exc:
-        raise AIServiceError(
-            "GigaChat не ответил вовремя. Повторите попытку позже.",
-            status_code=504,
-        ) from exc
-    except httpx.HTTPError as exc:
-        logger.warning("Сетевая ошибка GigaChat: %s", exc)
-        raise AIServiceError(
-            "Не удалось подключиться к GigaChat. Проверьте интернет-соединение.",
-            status_code=502,
-        ) from exc
+    with _client() as client:
+        response = None
+        for attempt in range(2):
+            response = client.post(
+                f"{_API_URL}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {_get_token()}",
+                    "Accept": "application/json",
+                },
+                json=payload,
+            )
+            if response.status_code == 401 and attempt == 0:
+                _invalidate_token()
+                continue
+            break
 
-    if response is None:
-        raise AIServiceError(
-            "Сервис GigaChat временно недоступен. Повторите попытку позже."
-        )
     _raise_for_status(response, stage)
     try:
         choices = response.json().get("choices") or []
         content = choices[0]["message"]["content"] if choices else ""
     except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise AIServiceError("GigaChat вернул неожиданный ответ. Повторите попытку позже.") from exc
+        raise AIServiceError(
+            "GigaChat вернул неожиданный ответ. Повторите попытку позже."
+        ) from exc
     if not isinstance(content, str) or not content.strip():
         raise AIServiceError(
             "ИИ-модель вернула пустой ответ. Повторите попытку позже."
         )
     return content
-
-
-def chat_json(
-    messages: list[dict[str, object]],
-    schema: dict[str, object],
-    *,
-    model: str | None = None,
-    max_tokens: int = 4096,
-) -> str:
-    return _chat(messages, schema, model=model, max_tokens=max_tokens)
 
 
 def _delete_file(client: httpx.Client, headers: dict[str, str], file_id: str) -> None:
@@ -241,12 +226,12 @@ def _delete_file(client: httpx.Client, headers: dict[str, str], file_id: str) ->
 def transcribe_audio(audio_path: Path, filename: str) -> AudioTranscript:
     """Загружает аудио в GigaChat и возвращает транскрипт и длительность."""
     mime = _MIME_TYPES.get(audio_path.suffix.lower(), "application/octet-stream")
-    try:
-        with httpx.Client(timeout=300.0, verify=_verify()) as client:
-            headers = {
-                "Authorization": f"Bearer {_get_token()}",
-                "Accept": "application/json",
-            }
+    with _client() as client:
+        headers = {
+            "Authorization": f"Bearer {_get_token()}",
+            "Accept": "application/json",
+        }
+        try:
             with audio_path.open("rb") as handle:
                 uploaded = client.post(
                     f"{_API_URL}/files",
@@ -254,49 +239,38 @@ def transcribe_audio(audio_path: Path, filename: str) -> AudioTranscript:
                     files={"file": (filename, handle, mime)},
                     data={"purpose": "general"},
                 )
-            _raise_for_status(uploaded, "transcription")
-            try:
-                file_id = uploaded.json().get("id")
-            except (ValueError, AttributeError):
-                file_id = None
-            if not isinstance(file_id, str) or not file_id:
-                raise AIServiceError(
-                    "GigaChat не принял аудиофайл. Повторите попытку позже."
-                )
-            try:
-                content = _chat(
-                    [
-                        {
-                            "role": "user",
-                            "content": (
-                                "Распознай речь из аудиофайла. Верни дословный "
-                                "транскрипт на русском языке и длительность аудио "
-                                "в секундах."
-                            ),
-                            "attachments": [file_id],
-                        }
-                    ],
-                    AudioTranscript.model_json_schema(),
-                    max_tokens=8192,
-                    stage="transcription",
-                )
-            finally:
-                _delete_file(client, headers, file_id)
-    except httpx.TimeoutException as exc:
-        raise AIServiceError(
-            "GigaChat не ответил вовремя. Повторите попытку позже.",
-            status_code=504,
-        ) from exc
-    except httpx.HTTPError as exc:
-        logger.warning("Сетевая ошибка GigaChat: %s", exc)
-        raise AIServiceError(
-            "Не удалось подключиться к GigaChat. Проверьте интернет-соединение.",
-            status_code=502,
-        ) from exc
-    except OSError as exc:
-        raise AIServiceError(
-            "Не удалось прочитать аудиофайл.", status_code=400
-        ) from exc
+        except OSError as exc:
+            raise AIServiceError(
+                "Не удалось прочитать аудиофайл.", status_code=400
+            ) from exc
+        _raise_for_status(uploaded, "transcription")
+        try:
+            file_id = uploaded.json().get("id")
+        except (ValueError, AttributeError):
+            file_id = None
+        if not isinstance(file_id, str) or not file_id:
+            raise AIServiceError(
+                "GigaChat не принял аудиофайл. Повторите попытку позже."
+            )
+        try:
+            content = chat_json(
+                [
+                    {
+                        "role": "user",
+                        "content": (
+                            "Распознай речь из аудиофайла. Верни дословный "
+                            "транскрипт на русском языке и длительность аудио "
+                            "в секундах."
+                        ),
+                        "attachments": [file_id],
+                    }
+                ],
+                AudioTranscript.model_json_schema(),
+                max_tokens=8192,
+                stage="transcription",
+            )
+        finally:
+            _delete_file(client, headers, file_id)
 
     try:
         return AudioTranscript.model_validate_json(content)

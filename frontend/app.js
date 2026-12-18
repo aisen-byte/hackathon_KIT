@@ -237,6 +237,42 @@
     return list;
   }
 
+  function asObject(value) {
+    return value && typeof value === 'object' ? value : {};
+  }
+
+  function stringList(value) {
+    return Array.isArray(value)
+      ? value.filter((item) => typeof item === 'string' && item.trim())
+      : [];
+  }
+
+  function objectList(value) {
+    return Array.isArray(value)
+      ? value.filter((item) => item && typeof item === 'object')
+      : [];
+  }
+
+  function textOr(value, fallback) {
+    return typeof value === 'string' && value.trim() ? value : fallback;
+  }
+
+  function createQuote(text) {
+    const quote = createElement('blockquote', 'quote');
+    quote.append(createElement('p', '', text));
+    return quote;
+  }
+
+  function createQuoteList(quotes, className) {
+    const list = createElement('ul', className);
+    quotes.forEach((text) => {
+      const item = createElement('li');
+      item.append(createQuote(text));
+      list.append(item);
+    });
+    return list;
+  }
+
   function padNumber(value) {
     return String(value).padStart(2, '0');
   }
@@ -405,45 +441,34 @@
     section.append(createElement('h3', 'panel-section__title', title));
 
     if (typeof content === 'string') {
-      if (content.trim()) {
-        section.append(createElement('p', 'panel-text', content));
-      } else {
-        section.append(createElement('p', 'muted', emptyText));
-      }
+      section.append(
+        content.trim()
+          ? createElement('p', 'panel-text', content)
+          : createElement('p', 'muted', emptyText),
+      );
       return section;
     }
 
-    const items = Array.isArray(content)
-      ? content.filter((item) => typeof item === 'string' && item.trim())
-      : [];
-
+    const items = stringList(content);
     if (!items.length) {
       section.append(createElement('p', 'muted', emptyText));
       return section;
     }
 
-    if (variant === 'quotes') {
-      const list = createElement('ul', 'quote-list');
-      items.forEach((item) => {
-        const li = createElement('li');
-        const quote = createElement('blockquote', 'quote');
-        quote.append(createElement('p', '', item));
-        li.append(quote);
-        list.append(li);
-      });
-      section.append(list);
-    } else {
-      section.append(createList(items, `panel-list ${listClass}`.trim()));
-    }
+    section.append(
+      variant === 'quotes'
+        ? createQuoteList(items, 'quote-list')
+        : createList(items, `panel-list ${listClass}`.trim()),
+    );
     return section;
   }
 
   function renderChecklist(checklist) {
-    const data = checklist && typeof checklist === 'object' ? checklist : {};
+    const data = asObject(checklist);
     dom.reportChecklist.replaceChildren();
 
     CHECKLIST_STAGES.forEach(({ key, label }) => {
-      const stage = data[key] && typeof data[key] === 'object' ? data[key] : {};
+      const stage = asObject(data[key]);
       const status = STATUS_LABELS[stage.status] ? stage.status : 'failed';
       const item = createElement('article', 'checklist-item');
       item.dataset.stage = key;
@@ -460,26 +485,27 @@
       header.append(badge);
       item.append(header);
 
-      if (typeof stage.comment === 'string' && stage.comment.trim()) {
+      if (textOr(stage.comment, '')) {
         item.append(createElement('p', 'checklist-item__comment', stage.comment));
       }
-      if (typeof stage.quote === 'string' && stage.quote.trim()) {
-        const quote = createElement('blockquote', 'quote');
-        quote.append(createElement('p', '', stage.quote));
-        item.append(quote);
-      }
+      if (textOr(stage.quote, '')) item.append(createQuote(stage.quote));
       dom.reportChecklist.append(item);
     });
   }
 
   function renderSpeech(metrics) {
-    const data = metrics && typeof metrics === 'object' ? metrics : {};
-    const tempo = data.tempo && typeof data.tempo === 'object' ? data.tempo : {};
+    const data = asObject(metrics);
+    const tempo = asObject(data.tempo);
     dom.reportSpeech.replaceChildren();
 
+    const createSpeechBlock = (title) => {
+      const block = createElement('section', 'speech-block');
+      block.append(createElement('h3', 'speech-block__title', title));
+      return block;
+    };
+
     // Темп речи
-    const tempoBlock = createElement('section', 'speech-block');
-    tempoBlock.append(createElement('h3', 'speech-block__title', 'Темп речи'));
+    const tempoBlock = createSpeechBlock('Темп речи');
     const tempoRow = createElement('div', 'tempo');
     const rawRate = Number(tempo.words_per_minute);
     tempoRow.append(
@@ -498,12 +524,8 @@
     dom.reportSpeech.append(tempoBlock);
 
     // Слова-паразиты
-    const fillerBlock = createElement('section', 'speech-block');
-    fillerBlock.append(createElement('h3', 'speech-block__title', 'Слова-паразиты'));
-    const fillers = Array.isArray(data.filler_words)
-      ? data.filler_words.filter((item) => item && typeof item === 'object')
-      : [];
-
+    const fillerBlock = createSpeechBlock('Слова-паразиты');
+    const fillers = objectList(data.filler_words);
     if (!fillers.length) {
       fillerBlock.append(createElement('p', 'muted', 'Слова-паразиты не обнаружены.'));
     } else {
@@ -512,8 +534,9 @@
         const li = createElement('li', 'filler-item');
         const head = createElement('div', 'filler-item__head');
         head.append(createElement('span', 'filler-item__word', item.word || '—'));
-
-        const count = Number.isFinite(Number(item.count)) ? Math.max(0, Number(item.count)) : 0;
+        const count = Number.isFinite(Number(item.count))
+          ? Math.max(0, Number(item.count))
+          : 0;
         head.append(
           createElement(
             'span',
@@ -522,20 +545,9 @@
           ),
         );
         li.append(head);
-
-        const quotes = Array.isArray(item.quotes)
-          ? item.quotes.filter((quote) => typeof quote === 'string' && quote.trim())
-          : [];
+        const quotes = stringList(item.quotes);
         if (quotes.length) {
-          const quoteList = createElement('ul', 'filler-item__quotes');
-          quotes.forEach((quoteText) => {
-            const quoteItem = createElement('li');
-            const quote = createElement('blockquote', 'quote');
-            quote.append(createElement('p', '', quoteText));
-            quoteItem.append(quote);
-            quoteList.append(quoteItem);
-          });
-          li.append(quoteList);
+          li.append(createQuoteList(quotes, 'filler-item__quotes'));
         }
         list.append(li);
       });
@@ -544,21 +556,18 @@
     dom.reportSpeech.append(fillerBlock);
 
     // Речевые недочёты
-    const issuesBlock = createElement('section', 'speech-block');
-    issuesBlock.append(createElement('h3', 'speech-block__title', 'Речевые недочёты'));
-    const issues = Array.isArray(data.speech_issues)
-      ? data.speech_issues.filter((item) => typeof item === 'string' && item.trim())
-      : [];
-    if (issues.length) {
-      issuesBlock.append(createList(issues, 'issues-list'));
-    } else {
-      issuesBlock.append(createElement('p', 'muted', 'Речевых недочётов не выявлено.'));
-    }
+    const issuesBlock = createSpeechBlock('Речевые недочёты');
+    const issues = stringList(data.speech_issues);
+    issuesBlock.append(
+      issues.length
+        ? createList(issues, 'issues-list')
+        : createElement('p', 'muted', 'Речевых недочётов не выявлено.'),
+    );
     dom.reportSpeech.append(issuesBlock);
   }
 
   function renderTeacherPanel(view) {
-    const data = view && typeof view === 'object' ? view : {};
+    const data = asObject(view);
     dom.panels.teacher.replaceChildren(
       createPanelSection('Что получилось хорошо', data.strengths, {
         listClass: 'panel-list--positive',
@@ -570,7 +579,7 @@
   }
 
   function renderMethodistPanel(view) {
-    const data = view && typeof view === 'object' ? view : {};
+    const data = asObject(view);
     dom.panels.methodist.replaceChildren(
       createPanelSection('Соблюдение методики', data.methodology_compliance),
       createPanelSection('Слабые места', data.weak_points, {
@@ -600,12 +609,9 @@
   }
 
   function renderReport(report) {
-    const data = report && typeof report === 'object' ? report : {};
+    const data = asObject(report);
 
-    dom.reportTopic.textContent =
-      typeof data.topic === 'string' && data.topic.trim()
-        ? data.topic
-        : 'Тема не определена';
+    dom.reportTopic.textContent = textOr(data.topic, 'Тема не определена');
 
     const hasScore =
       data.overall_score !== null &&
@@ -621,15 +627,9 @@
       );
     }
 
-    dom.reportTeacher.textContent =
-      typeof data.teacher_name === 'string' && data.teacher_name.trim()
-        ? data.teacher_name
-        : 'Не указан';
+    dom.reportTeacher.textContent = textOr(data.teacher_name, 'Не указан');
     dom.reportDate.textContent = formatDateTime(data.created_at);
-    dom.reportFilename.textContent =
-      typeof data.filename === 'string' && data.filename.trim()
-        ? data.filename
-        : '—';
+    dom.reportFilename.textContent = textOr(data.filename, '—');
 
     renderChecklist(data.checklist);
     renderSpeech(data.speech_metrics);
@@ -637,10 +637,10 @@
     renderMethodistPanel(data.methodist_view);
 
     dom.reportTranscript.open = false;
-    dom.reportTranscriptText.textContent =
-      typeof data.transcript === 'string' && data.transcript.trim()
-        ? data.transcript
-        : 'Транскрипт отсутствует.';
+    dom.reportTranscriptText.textContent = textOr(
+      data.transcript,
+      'Транскрипт отсутствует.',
+    );
 
     setRole('teacher');
     setStatusMessage(dom.reportStatus, '');
@@ -686,9 +686,7 @@
         createElement(
           'span',
           'history-card__meta-item',
-          typeof item.teacher_name === 'string' && item.teacher_name.trim()
-            ? item.teacher_name
-            : 'Педагог не указан',
+          textOr(item.teacher_name, 'Педагог не указан'),
         ),
       );
       main.append(meta);
@@ -769,10 +767,6 @@
       return 'Файл больше 25 МБ. Загрузите запись меньшего размера.';
     }
     return null;
-  }
-
-  function isFileSelectionLocked() {
-    return state.analyzing;
   }
 
   function updateAnalyzeButton() {
@@ -1049,16 +1043,13 @@
   }
 
   function renderVideoSummary(data) {
-    const report = data && typeof data === 'object' ? data : {};
+    const report = asObject(data);
     state.videoResult = report;
 
     const platform = PLATFORM_LABELS[report.platform] || report.platform || 'Видео';
     dom.videoPlatform.textContent = platform;
     dom.videoPlatform.dataset.tone = 'success';
-    dom.videoResultTitle.textContent =
-      typeof report.title === 'string' && report.title.trim()
-        ? report.title
-        : 'Конспект видео';
+    dom.videoResultTitle.textContent = textOr(report.title, 'Конспект видео');
 
     const metaParts = [platform];
     const durationSeconds = Number(report.duration_seconds);
@@ -1068,14 +1059,12 @@
     if (report.is_demo) metaParts.push('демо-режим');
     dom.videoMeta.textContent = metaParts.join(' · ');
 
-    dom.videoSummary.textContent =
-      typeof report.summary === 'string' && report.summary.trim()
-        ? report.summary
-        : 'Краткое содержание отсутствует.';
+    dom.videoSummary.textContent = textOr(
+      report.summary,
+      'Краткое содержание отсутствует.',
+    );
 
-    const points = Array.isArray(report.key_points)
-      ? report.key_points.filter((item) => typeof item === 'string' && item.trim())
-      : [];
+    const points = stringList(report.key_points);
     dom.videoKeyPoints.replaceChildren();
     if (points.length) {
       points.forEach((point) => dom.videoKeyPoints.append(createElement('li', '', point)));
@@ -1084,25 +1073,16 @@
     }
 
     dom.videoChapters.replaceChildren();
-    const chapters = Array.isArray(report.chapters)
-      ? report.chapters.filter((chapter) => chapter && typeof chapter === 'object')
-      : [];
-    chapters.forEach((chapter) => {
+    objectList(report.chapters).forEach((chapter) => {
       const item = createElement('li', 'video-chapter');
       item.append(
         createElement('span', 'video-chapter__time', formatTimestamp(chapter.start_seconds)),
       );
       const body = createElement('div', 'video-chapter__body');
       body.append(
-        createElement(
-          'h3',
-          'video-chapter__title',
-          typeof chapter.title === 'string' && chapter.title.trim()
-            ? chapter.title
-            : 'Глава',
-        ),
+        createElement('h3', 'video-chapter__title', textOr(chapter.title, 'Глава')),
       );
-      if (typeof chapter.summary === 'string' && chapter.summary.trim()) {
+      if (textOr(chapter.summary, '')) {
         body.append(createElement('p', 'video-chapter__summary', chapter.summary));
       }
       item.append(body);
@@ -1115,33 +1095,26 @@
   }
 
   function buildVideoDescription(data) {
-    const report = data && typeof data === 'object' ? data : {};
-    const lines = [];
-    lines.push(
-      typeof report.title === 'string' && report.title.trim() ? report.title : 'Конспект видео',
+    const report = asObject(data);
+    const lines = [
+      textOr(report.title, 'Конспект видео'),
       '',
       typeof report.summary === 'string' ? report.summary : '',
       '',
-    );
+    ];
 
-    const points = Array.isArray(report.key_points)
-      ? report.key_points.filter((item) => typeof item === 'string' && item.trim())
-      : [];
+    const points = stringList(report.key_points);
     if (points.length) {
-      lines.push('Ключевые тезисы:');
-      points.forEach((point) => lines.push(`• ${point}`));
-      lines.push('');
+      lines.push('Ключевые тезисы:', ...points.map((point) => `• ${point}`), '');
     }
 
-    const chapters = Array.isArray(report.chapters)
-      ? report.chapters.filter((chapter) => chapter && typeof chapter === 'object')
-      : [];
+    const chapters = objectList(report.chapters);
     if (chapters.length) {
       lines.push('Таймкоды:');
       chapters.forEach((chapter) => {
-        const title =
-          typeof chapter.title === 'string' && chapter.title.trim() ? chapter.title : 'Глава';
-        lines.push(`${formatTimestamp(chapter.start_seconds)} — ${title}`);
+        lines.push(
+          `${formatTimestamp(chapter.start_seconds)} — ${textOr(chapter.title, 'Глава')}`,
+        );
       });
     }
     return lines.join('\n').trim();
@@ -1258,7 +1231,7 @@
     ['dragenter', 'dragover'].forEach((eventName) => {
       dom.dropZone.addEventListener(eventName, (event) => {
         event.preventDefault();
-        if (isFileSelectionLocked()) {
+        if (state.analyzing) {
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
           return;
         }
@@ -1275,7 +1248,7 @@
     dom.dropZone.addEventListener('drop', (event) => {
       event.preventDefault();
       dom.dropZone.classList.remove('is-dragover');
-      if (isFileSelectionLocked()) return;
+      if (state.analyzing) return;
       const file =
         event.dataTransfer && event.dataTransfer.files
           ? event.dataTransfer.files[0]

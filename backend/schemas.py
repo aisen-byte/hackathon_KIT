@@ -9,6 +9,14 @@ StageStatus = Literal["passed", "partial", "failed"]
 TempoRating = Literal["медленный", "нормальный", "быстрый"]
 
 
+class AIServiceError(Exception):
+    """Ошибка обращения к ИИ с понятным пользователю сообщением и HTTP-статусом."""
+
+    def __init__(self, message: str, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
