@@ -288,7 +288,7 @@ def download_video_audio(source: VideoSource) -> Iterator[DownloadedVideo]:
 
 
 def build_demo_video_summary(source: VideoSource) -> VideoSummaryResponse:
-    """Правдоподобный конспект без доступа к видео и Groq (демо-режим)."""
+    """Правдоподобный конспект без доступа к видео и GigaChat (демо-режим)."""
     return VideoSummaryResponse(
         platform=source.platform,
         source_url=source.url,
@@ -349,7 +349,6 @@ def summarize_video_url(raw_url: str) -> VideoSummaryResponse:
         content = summarize_video_transcript(
             transcription.text,
             duration,
-            transcription.segments,
         )
 
     return VideoSummaryResponse(

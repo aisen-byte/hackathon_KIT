@@ -42,9 +42,7 @@ class AudioTranscript(BaseModel):
 
 def get_credentials() -> str:
     value = os.getenv("GIGACHAT_CREDENTIALS", "").strip()
-    if value in {"your_gigachat_key", "gsk_your_key_here"}:
-        return ""
-    return value
+    return "" if value == "your_gigachat_key" else value
 
 
 def has_credentials() -> bool:
@@ -241,7 +239,7 @@ def _delete_file(client: httpx.Client, headers: dict[str, str], file_id: str) ->
 
 
 def transcribe_audio(audio_path: Path, filename: str) -> AudioTranscript:
-    """Загружает аудио в GigaChat и возвращает транскрипт, длительность и сегменты."""
+    """Загружает аудио в GigaChat и возвращает транскрипт и длительность."""
     mime = _MIME_TYPES.get(audio_path.suffix.lower(), "application/octet-stream")
     try:
         with httpx.Client(timeout=300.0, verify=_verify()) as client:

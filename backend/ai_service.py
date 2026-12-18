@@ -1,29 +1,15 @@
-"""AI-провайдеры Groq и GigaChat: транскрибация аудио и методический анализ."""
+"""Распознавание речи и методический анализ занятия через GigaChat."""
 
 import json
 import logging
 import math
-import os
 import re
 import wave
-from dataclasses import dataclass, field
-from functools import lru_cache
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
-from pydantic import BaseModel
-
-from groq import (
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
-    AuthenticationError,
-    Groq,
-    GroqError,
-    PermissionDeniedError,
-    RateLimitError,
-)
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from backend.schemas import (
     LessonAnalysis,
@@ -35,11 +21,7 @@ from backend.schemas import (
 
 logger = logging.getLogger(__name__)
 
-TRANSCRIPTION_MODEL = "whisper-large-v3"
-ANALYSIS_MODEL = "llama-3.3-70b-versatile"
-VIDEO_SUMMARY_MODEL = "openai/gpt-oss-120b"
-
-# Ограничения выбраны под лимит Groq Whisper для бесплатного тарифа (25 МБ).
+# Лимит размера аудио — 25 МБ (ограничение бесплатного тарифа GigaChat API).
 TEMPO_NORMAL_MIN = 100
 TEMPO_NORMAL_MAX = 140
 MAX_WORDS_PER_MINUTE = 600
@@ -56,17 +38,9 @@ class AIServiceError(Exception):
 
 
 @dataclass(frozen=True)
-class TranscriptSegment:
-    start: float
-    end: float
-    text: str
-
-
-@dataclass(frozen=True)
 class TranscriptionResult:
     text: str
     duration_seconds: float | None
-    segments: list[TranscriptSegment] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -131,128 +105,11 @@ JSON Schema:
 """
 
 
-def get_groq_api_key() -> str:
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    return "" if api_key == "gsk_your_key_here" else api_key
-
-
-def has_groq_api_key() -> bool:
-    return bool(get_groq_api_key())
-
-
 def has_ai_api_key() -> bool:
-    """Есть ли ключ хотя бы одного ИИ-провайдера (Groq или GigaChat)."""
-    if has_groq_api_key():
-        return True
+    """Есть ли ключ GigaChat (иначе сервер работает в демо-режиме)."""
     from backend import gigachat_service
 
     return gigachat_service.has_credentials()
-
-
-@lru_cache(maxsize=1)
-def _get_client() -> Groq:
-    api_key = get_groq_api_key()
-    if not api_key:
-        raise AIServiceError(
-            "GROQ_API_KEY не задан. Скопируйте .env.example в .env и укажите ключ Groq API.",
-            status_code=503,
-        )
-    return Groq(api_key=api_key, timeout=180.0, max_retries=1)
-
-
-def _upstream_error(exc: GroqError, stage: str) -> AIServiceError:
-    if isinstance(exc, (AuthenticationError, PermissionDeniedError)):
-        return AIServiceError(
-            "Groq отклонил ключ API. Проверьте GROQ_API_KEY в файле .env.",
-            status_code=503,
-        )
-    if isinstance(exc, RateLimitError):
-        return AIServiceError(
-            "Groq временно ограничил частоту запросов. Повторите попытку через минуту.",
-            status_code=503,
-        )
-    if isinstance(exc, APITimeoutError):
-        return AIServiceError(
-            "Groq не ответил вовремя. Повторите попытку позже.",
-            status_code=504,
-        )
-    if isinstance(exc, APIConnectionError):
-        return AIServiceError(
-            "Не удалось подключиться к Groq. Проверьте интернет-соединение.",
-            status_code=502,
-        )
-    if isinstance(exc, APIStatusError):
-        if exc.status_code == 413:
-            return AIServiceError(
-                "Аудиофайл слишком большой для Groq. Максимальный размер — 25 МБ.",
-                status_code=413,
-            )
-        if exc.status_code == 400 and stage == "transcription":
-            return AIServiceError(
-                "Не удалось распознать аудио: файл повреждён или его формат не поддерживается.",
-                status_code=400,
-            )
-        if exc.status_code == 400 and stage == "analysis":
-            return AIServiceError(
-                "ИИ-модель отклонила запрос: возможно, транскрипт слишком длинный "
-                "или модель недоступна.",
-                status_code=502,
-            )
-        return AIServiceError(
-            f"Сервис Groq вернул ошибку (код {exc.status_code}). Повторите попытку позже.",
-            status_code=502,
-        )
-    return AIServiceError(
-        "Сервис Groq временно недоступен. Повторите попытку позже.",
-        status_code=502,
-    )
-
-
-def _extract_duration(response: object) -> float | None:
-    duration = getattr(response, "duration", None)
-    if (
-        isinstance(duration, (int, float))
-        and math.isfinite(duration)
-        and duration > 0
-    ):
-        return float(duration)
-
-    segments = getattr(response, "segments", None)
-    if isinstance(segments, list) and segments:
-        last = segments[-1]
-        end = last.get("end") if isinstance(last, dict) else getattr(last, "end", None)
-        if isinstance(end, (int, float)) and math.isfinite(end) and end > 0:
-            return float(end)
-    return None
-
-
-def _segment_field(segment: object, key: str) -> object:
-    if isinstance(segment, dict):
-        return segment.get(key)
-    return getattr(segment, key, None)
-
-
-def _extract_segments(response: object) -> list[TranscriptSegment]:
-    raw_segments = getattr(response, "segments", None)
-    if not isinstance(raw_segments, list):
-        return []
-    segments: list[TranscriptSegment] = []
-    for raw in raw_segments:
-        start = _segment_field(raw, "start")
-        end = _segment_field(raw, "end")
-        text = _segment_field(raw, "text")
-        if not isinstance(text, str) or not text.strip():
-            continue
-        if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
-            continue
-        if not (math.isfinite(start) and math.isfinite(end)) or start < 0 or end < start:
-            continue
-        segments.append(
-            TranscriptSegment(
-                start=float(start), end=float(end), text=" ".join(text.split())
-            )
-        )
-    return segments
 
 
 def _wav_duration(audio_path: Path) -> float | None:
@@ -270,9 +127,8 @@ def _wav_duration(audio_path: Path) -> float | None:
     return duration if math.isfinite(duration) and duration > 0 else None
 
 
-def _transcribe_gigachat_audio(
-    audio_path: Path, filename: str
-) -> TranscriptionResult:
+def transcribe_audio(audio_path: Path, filename: str) -> TranscriptionResult:
+    """Распознаёт русскую речь через GigaChat Audio."""
     from backend import gigachat_service
 
     result = gigachat_service.transcribe_audio(audio_path, filename)
@@ -289,38 +145,7 @@ def _transcribe_gigachat_audio(
         guessed = result.duration_seconds
         if math.isfinite(guessed) and guessed > 0:
             duration = float(guessed)
-    return TranscriptionResult(text=text, duration_seconds=duration, segments=[])
-
-
-def transcribe_audio(audio_path: Path, filename: str) -> TranscriptionResult:
-    """Распознаёт русскую речь через Groq Whisper или GigaChat Audio."""
-    if not has_groq_api_key():
-        return _transcribe_gigachat_audio(audio_path, filename)
-    client = _get_client()
-    try:
-        with audio_path.open("rb") as audio_file:
-            response = client.audio.transcriptions.create(
-                file=(filename, audio_file.read()),
-                model=TRANSCRIPTION_MODEL,
-                language="ru",
-                response_format="verbose_json",
-                temperature=0.0,
-            )
-    except GroqError as exc:
-        logger.warning("Ошибка транскрибации Groq: %s", exc)
-        raise _upstream_error(exc, "transcription") from exc
-
-    text = (getattr(response, "text", "") or "").strip()
-    if not text:
-        raise AIServiceError(
-            "В аудио не удалось распознать речь. Проверьте громкость и качество записи.",
-            status_code=422,
-        )
-    return TranscriptionResult(
-        text=text,
-        duration_seconds=_extract_duration(response),
-        segments=_extract_segments(response),
-    )
+    return TranscriptionResult(text=text, duration_seconds=duration)
 
 
 def _measure_speech(transcript: str, duration_seconds: float | None) -> SpeechStats | None:
@@ -383,31 +208,11 @@ def _call_llm(
     messages: list[dict[str, str]],
     *,
     schema: dict[str, object],
-    model: str = ANALYSIS_MODEL,
     max_tokens: int = 4096,
 ) -> str:
-    if not has_groq_api_key():
-        from backend import gigachat_service
+    from backend import gigachat_service
 
-        return gigachat_service.chat_json(
-            messages, schema, max_tokens=max_tokens
-        )
-    client = _get_client()
-    try:
-        response = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            response_format={"type": "json_object"},
-            temperature=0.2,
-            max_tokens=max_tokens,
-        )
-    except GroqError as exc:
-        logger.warning("Ошибка анализа Groq: %s", exc)
-        raise _upstream_error(exc, "analysis") from exc
-
-    if not response.choices:
-        raise AIServiceError("ИИ-модель вернула пустой ответ. Повторите попытку позже.")
-    return response.choices[0].message.content or ""
+    return gigachat_service.chat_json(messages, schema, max_tokens=max_tokens)
 
 
 def analyze_transcript(
@@ -507,57 +312,6 @@ def _estimated_video_blocks(
     return blocks
 
 
-def _build_video_timeline(
-    transcript: str,
-    segments: list[TranscriptSegment],
-    duration_seconds: float | None = None,
-) -> list[tuple[int, str]]:
-    """Группирует сегменты Whisper в смысловые блоки с допустимыми таймкодами."""
-    blocks: list[tuple[int, str]] = []
-    current_start: float | None = None
-    current_parts: list[str] = []
-    current_chars = 0
-
-    def flush() -> None:
-        nonlocal current_start, current_parts, current_chars
-        if current_start is not None and current_parts:
-            blocks.append((max(0, int(current_start)), " ".join(current_parts)))
-        current_start = None
-        current_parts = []
-        current_chars = 0
-
-    for segment in segments:
-        text = " ".join(segment.text.split())
-        if not text:
-            continue
-        start = max(0.0, segment.start)
-        end = max(start, segment.end)
-        if current_start is not None and (
-            end - current_start > _VIDEO_CHUNK_SECONDS
-            or current_chars + len(text) > _VIDEO_CHUNK_CHARS
-        ):
-            flush()
-        if current_start is None:
-            current_start = start
-        current_parts.append(text)
-        current_chars += len(text)
-    flush()
-
-    if not blocks:
-        blocks = _estimated_video_blocks(transcript, duration_seconds)
-    if blocks and blocks[0][0] != 0:
-        blocks[0] = (0, blocks[0][1])
-
-    unique: list[tuple[int, str]] = []
-    for start, text in blocks:
-        if unique and start <= unique[-1][0]:
-            previous_start, previous_text = unique[-1]
-            unique[-1] = (previous_start, f"{previous_text} {text}".strip())
-        else:
-            unique.append((start, text))
-    return unique
-
-
 def _build_video_prompt(
     blocks: list[tuple[int, str]], duration_seconds: float | None
 ) -> str:
@@ -610,18 +364,15 @@ def _normalize_video_chapters(
 def summarize_video_transcript(
     transcript: str,
     duration_seconds: float | None = None,
-    segments: list[TranscriptSegment] | None = None,
 ) -> VideoSummaryContent:
-    """Строит конспект видео с таймкодами по транскрипту Whisper."""
+    """Строит конспект видео с таймкодами по транскрипту."""
     if not transcript.strip():
         raise AIServiceError(
             "Транскрипт видео пустой — составлять конспект не из чего.",
             status_code=422,
         )
 
-    blocks = _build_video_timeline(
-        transcript, segments or [], duration_seconds
-    )
+    blocks = _estimated_video_blocks(transcript, duration_seconds)
     messages = [
         {"role": "system", "content": VIDEO_SUMMARY_PROMPT},
         {"role": "user", "content": _build_video_prompt(blocks, duration_seconds)},
@@ -630,7 +381,7 @@ def summarize_video_transcript(
     schema = VideoSummaryContent.model_json_schema()
     parsed: VideoSummaryContent | None = None
     for attempt in range(2):
-        content = _call_llm(messages, schema=schema, model=VIDEO_SUMMARY_MODEL)
+        content = _call_llm(messages, schema=schema)
         try:
             parsed = _parse_structured(content, VideoSummaryContent)
             break

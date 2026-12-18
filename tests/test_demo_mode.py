@@ -1,4 +1,4 @@
-"""Проверка демо-режима: анализ работает без GROQ_API_KEY."""
+"""Проверка демо-режима: анализ работает без ключа GigaChat."""
 
 import os
 import tempfile
@@ -15,9 +15,8 @@ class DemoModeTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._env_backup = {
             name: os.environ.get(name)
-            for name in ("GROQ_API_KEY", "GIGACHAT_CREDENTIALS", "DATABASE_URL")
+            for name in ("GIGACHAT_CREDENTIALS", "DATABASE_URL")
         }
-        os.environ.pop("GROQ_API_KEY", None)
         os.environ.pop("GIGACHAT_CREDENTIALS", None)
         os.environ["DATABASE_URL"] = (
             "sqlite:///" + (Path(self._tmp.name) / "test.db").as_posix()
@@ -83,7 +82,7 @@ class DemoModeTestCase(unittest.TestCase):
         self.assertEqual(empty_file.status_code, 400)
 
     def test_placeholder_key_also_uses_demo_mode(self) -> None:
-        os.environ["GROQ_API_KEY"] = "gsk_your_key_here"
+        os.environ["GIGACHAT_CREDENTIALS"] = "your_gigachat_key"
         response = self.client.post(
             "/api/analyze",
             files={"file": ("urok.mp3", b"demo-audio", "audio/mpeg")},

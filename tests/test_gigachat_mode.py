@@ -1,4 +1,4 @@
-"""Провайдер GigaChat: без GROQ_API_KEY анализ идёт через GigaChat."""
+"""Провайдер GigaChat: анализ, транскрибация и конспект видео."""
 
 import os
 import tempfile
@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend.ai_service import AIServiceError, _build_video_timeline
+from backend.ai_service import AIServiceError, _estimated_video_blocks
 from backend.demo_service import build_demo_analysis
 from backend.gigachat_service import AudioTranscript
 from backend.main import app
@@ -22,9 +22,8 @@ class GigaChatModeTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._env_backup = {
             name: os.environ.get(name)
-            for name in ("GROQ_API_KEY", "GIGACHAT_CREDENTIALS", "DATABASE_URL")
+            for name in ("GIGACHAT_CREDENTIALS", "DATABASE_URL")
         }
-        os.environ.pop("GROQ_API_KEY", None)
         os.environ["GIGACHAT_CREDENTIALS"] = "dummy-gigachat-key"
         os.environ["DATABASE_URL"] = (
             "sqlite:///" + (Path(self._tmp.name) / "test.db").as_posix()
@@ -41,7 +40,7 @@ class GigaChatModeTestCase(unittest.TestCase):
                 os.environ[name] = value
         self._tmp.cleanup()
 
-    def test_analyze_uses_gigachat_when_groq_key_missing(self) -> None:
+    def test_analyze_uses_gigachat(self) -> None:
         transcript = AudioTranscript(
             transcript=GIGACHAT_TRANSCRIPT,
             duration_seconds=3.0,
@@ -81,9 +80,9 @@ class GigaChatModeTestCase(unittest.TestCase):
             response.json()["detail"], "GigaChat временно недоступен."
         )
 
-    def test_video_timeline_estimates_blocks_without_segments(self) -> None:
+    def test_video_timeline_estimates_blocks(self) -> None:
         transcript = " ".join(["слово"] * 400)
-        blocks = _build_video_timeline(transcript, [], 160.0)
+        blocks = _estimated_video_blocks(transcript, 160.0)
         self.assertGreaterEqual(len(blocks), 2)
         self.assertEqual(blocks[0][0], 0)
         starts = [start for start, _ in blocks]

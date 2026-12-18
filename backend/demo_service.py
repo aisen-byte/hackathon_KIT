@@ -1,4 +1,4 @@
-"""Демо-режим LessonLens: правдоподобный отчёт без вызова Groq API."""
+"""Демо-режим LessonLens: правдоподобный отчёт без вызова GigaChat API."""
 
 from backend.ai_service import TranscriptionResult, _measure_speech
 from backend.schemas import (
