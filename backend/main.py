@@ -21,7 +21,7 @@ from backend import database  # noqa: E402
 from backend.ai_service import (  # noqa: E402
     AIServiceError,
     analyze_transcript,
-    has_groq_api_key,
+    has_ai_api_key,
     transcribe_audio,
 )
 from backend.demo_service import (  # noqa: E402
@@ -150,7 +150,7 @@ def analyze_lesson(
     tmp_path: Path | None = None
     try:
         tmp_path = _save_upload(file, extension)
-        if has_groq_api_key():
+        if has_ai_api_key():
             transcription = transcribe_audio(tmp_path, filename)
             analysis = analyze_transcript(
                 transcription.text, transcription.duration_seconds

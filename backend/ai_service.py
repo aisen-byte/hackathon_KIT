@@ -1,10 +1,11 @@
-"""Groq AI: транскрибация аудио (Whisper) и методический анализ (LLM)."""
+"""AI-провайдеры Groq и GigaChat: транскрибация аудио и методический анализ."""
 
 import json
 import logging
 import math
 import os
 import re
+import wave
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -139,6 +140,15 @@ def has_groq_api_key() -> bool:
     return bool(get_groq_api_key())
 
 
+def has_ai_api_key() -> bool:
+    """Есть ли ключ хотя бы одного ИИ-провайдера (Groq или GigaChat)."""
+    if has_groq_api_key():
+        return True
+    from backend import gigachat_service
+
+    return gigachat_service.has_credentials()
+
+
 @lru_cache(maxsize=1)
 def _get_client() -> Groq:
     api_key = get_groq_api_key()
@@ -245,8 +255,62 @@ def _extract_segments(response: object) -> list[TranscriptSegment]:
     return segments
 
 
+def _wav_duration(audio_path: Path) -> float | None:
+    if audio_path.suffix.lower() != ".wav":
+        return None
+    try:
+        with wave.open(str(audio_path)) as wav_file:
+            rate = wav_file.getframerate()
+            frames = wav_file.getnframes()
+    except (wave.Error, OSError, EOFError):
+        return None
+    if not rate or not frames:
+        return None
+    duration = frames / rate
+    return duration if math.isfinite(duration) and duration > 0 else None
+
+
+def _transcribe_gigachat_audio(
+    audio_path: Path, filename: str
+) -> TranscriptionResult:
+    from backend import gigachat_service
+
+    result = gigachat_service.transcribe_audio(audio_path, filename)
+    text = (result.transcript or "").strip()
+    if not text:
+        raise AIServiceError(
+            "В аудио не удалось распознать речь. Проверьте громкость и качество записи.",
+            status_code=422,
+        )
+    segments = [
+        TranscriptSegment(
+            start=float(segment.start),
+            end=float(segment.end),
+            text=" ".join(segment.text.split()),
+        )
+        for segment in result.segments
+        if segment.text.strip()
+        and math.isfinite(segment.start)
+        and math.isfinite(segment.end)
+        and segment.start >= 0
+        and segment.end >= segment.start
+    ]
+    # shortcut: длительность не-WAV аудио — оценка GigaChat, а не метаданные файла;
+    # при заметной неточности темпа речи добавить чтение метаданных (mutagen/ffprobe).
+    duration = _wav_duration(audio_path)
+    if duration is None:
+        guessed = result.duration_seconds
+        if math.isfinite(guessed) and guessed > 0:
+            duration = float(guessed)
+    return TranscriptionResult(
+        text=text, duration_seconds=duration, segments=segments
+    )
+
+
 def transcribe_audio(audio_path: Path, filename: str) -> TranscriptionResult:
-    """Распознаёт русскую речь через Whisper и возвращает текст и длительность."""
+    """Распознаёт русскую речь через Groq Whisper или GigaChat Audio."""
+    if not has_groq_api_key():
+        return _transcribe_gigachat_audio(audio_path, filename)
     client = _get_client()
     try:
         with audio_path.open("rb") as audio_file:
@@ -331,18 +395,26 @@ def _parse_analysis(raw: str) -> LessonAnalysis:
 
 
 def _call_llm(
-    client: Groq,
     messages: list[dict[str, str]],
     *,
+    schema: dict[str, object],
     model: str = ANALYSIS_MODEL,
+    max_tokens: int = 4096,
 ) -> str:
+    if not has_groq_api_key():
+        from backend import gigachat_service
+
+        return gigachat_service.chat_json(
+            messages, schema, max_tokens=max_tokens
+        )
+    client = _get_client()
     try:
         response = client.chat.completions.create(
             model=model,
             messages=messages,
             response_format={"type": "json_object"},
             temperature=0.2,
-            max_tokens=4096,
+            max_tokens=max_tokens,
         )
     except GroqError as exc:
         logger.warning("Ошибка анализа Groq: %s", exc)
@@ -360,15 +432,15 @@ def analyze_transcript(
     if not transcript.strip():
         raise AIServiceError("Транскрипт пустой — анализировать нечего.", status_code=422)
 
-    client = _get_client()
     stats = _measure_speech(transcript, duration_seconds)
     messages: list[dict[str, str]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": _build_user_prompt(transcript, stats)},
     ]
 
+    schema = LessonAnalysis.model_json_schema()
     for attempt in range(2):
-        content = _call_llm(client, messages)
+        content = _call_llm(messages, schema=schema)
         try:
             analysis = _parse_analysis(content)
             break
@@ -526,16 +598,16 @@ def summarize_video_transcript(
             status_code=422,
         )
 
-    client = _get_client()
     blocks = _build_video_timeline(transcript, segments or [])
     messages = [
         {"role": "system", "content": VIDEO_SUMMARY_PROMPT},
         {"role": "user", "content": _build_video_prompt(blocks, duration_seconds)},
     ]
 
+    schema = VideoSummaryContent.model_json_schema()
     parsed: VideoSummaryContent | None = None
     for attempt in range(2):
-        content = _call_llm(client, messages, model=VIDEO_SUMMARY_MODEL)
+        content = _call_llm(messages, schema=schema, model=VIDEO_SUMMARY_MODEL)
         try:
             parsed = _parse_structured(content, VideoSummaryContent)
             break

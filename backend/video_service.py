@@ -16,7 +16,7 @@ import yt_dlp
 from yt_dlp.utils import YoutubeDLError
 
 from backend.ai_service import (
-    has_groq_api_key,
+    has_ai_api_key,
     summarize_video_transcript,
     transcribe_audio,
 )
@@ -291,9 +291,9 @@ def build_demo_video_summary(source: VideoSource) -> VideoSummaryResponse:
 
 
 def summarize_video_url(raw_url: str) -> VideoSummaryResponse:
-    """Возвращает конспект видео с таймкодами; без ключа Groq — демо-конспект."""
+    """Возвращает конспект видео с таймкодами; без ключей ИИ — демо-конспект."""
     source = detect_platform(raw_url)
-    if not has_groq_api_key():
+    if not has_ai_api_key():
         return build_demo_video_summary(source)
 
     with download_video_audio(source) as video:
