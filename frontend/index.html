@@ -46,7 +46,6 @@
       <section
         id="view-login"
         class="view"
-        data-view="login"
         aria-labelledby="login-title"
         tabindex="-1"
         hidden
@@ -103,7 +102,6 @@
       <section
         id="view-cabinet"
         class="view"
-        data-view="cabinet"
         aria-labelledby="cabinet-title"
         tabindex="-1"
         hidden
@@ -169,7 +167,6 @@
       <section
         id="view-upload"
         class="view"
-        data-view="upload"
         aria-labelledby="upload-title"
         tabindex="-1"
         hidden
@@ -191,7 +188,7 @@
 
           <div class="field">
             <span class="field__label" id="file-label">Аудиозапись занятия</span>
-            <div class="dropzone" id="drop-zone" data-dropzone>
+            <div class="dropzone" id="drop-zone">
               <input
                 id="file-input"
                 class="dropzone__input"
@@ -207,7 +204,7 @@
               </span>
             </div>
 
-            <div id="selected-file" class="selected-file" data-selected-file hidden>
+            <div id="selected-file" class="selected-file" hidden>
               <span id="selected-file-name" class="selected-file__name"></span>
               <span id="selected-file-meta" class="selected-file__meta"></span>
               <button type="button" id="clear-file-btn" class="btn btn--ghost btn--small">
@@ -252,9 +249,9 @@
             0%
           </progress>
           <ol class="loader__steps" id="loader-steps" aria-hidden="true">
-            <li class="loader__step" data-stage="upload">Загрузка...</li>
-            <li class="loader__step" data-stage="transcribe">Распознавание речи...</li>
-            <li class="loader__step" data-stage="analyze">Методический анализ...</li>
+            <li class="loader__step">Загрузка...</li>
+            <li class="loader__step">Распознавание речи...</li>
+            <li class="loader__step">Методический анализ...</li>
           </ol>
         </section>
       </section>
@@ -263,7 +260,6 @@
       <section
         id="view-video"
         class="view"
-        data-view="video"
         aria-labelledby="video-title"
         tabindex="-1"
         hidden
@@ -348,7 +344,6 @@
       <section
         id="view-report"
         class="view"
-        data-view="report"
         aria-labelledby="report-title"
         tabindex="-1"
         hidden
@@ -373,22 +368,22 @@
               <dl class="report-meta">
                 <div class="report-meta__item">
                   <dt>Педагог</dt>
-                  <dd id="report-teacher" data-report-field="teacher_name">—</dd>
+                  <dd id="report-teacher">—</dd>
                 </div>
                 <div class="report-meta__item">
                   <dt>Дата</dt>
-                  <dd id="report-date" data-report-field="created_at">—</dd>
+                  <dd id="report-date">—</dd>
                 </div>
                 <div class="report-meta__item">
                   <dt>Файл</dt>
-                  <dd id="report-filename" data-report-field="filename">—</dd>
+                  <dd id="report-filename">—</dd>
                 </div>
               </dl>
             </div>
 
             <div class="report-scores">
               <div class="report-score" aria-label="Общая оценка">
-                <span id="report-score" class="report-score__value" data-report-field="overall_score">—</span>
+                <span id="report-score" class="report-score__value">—</span>
                 <span class="report-score__label">оценка ИИ, из 10</span>
               </div>
               <div class="report-score report-score--secondary" aria-label="Оценка по чек-листу">
@@ -449,14 +444,12 @@
               class="role-panel"
               role="tabpanel"
               aria-labelledby="role-btn-teacher"
-              data-role-panel="teacher"
             ></div>
             <div
               id="panel-methodist"
               class="role-panel"
               role="tabpanel"
               aria-labelledby="role-btn-methodist"
-              data-role-panel="methodist"
               hidden
             ></div>
           </section>

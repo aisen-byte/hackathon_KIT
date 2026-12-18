@@ -82,6 +82,14 @@ def _now_iso() -> str:
     )
 
 
+def _session_cutoff_iso() -> str:
+    return (
+        (datetime.now(timezone.utc) - timedelta(days=SESSION_TTL_DAYS))
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
+
+
 def _parse_datetime(value: str | datetime) -> datetime:
     if isinstance(value, datetime):
         parsed = value
@@ -162,6 +170,7 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_reports_teacher ON reports (teacher_id, id DESC)"
         )
+        conn.execute("DELETE FROM sessions WHERE created_at < ?", (_session_cutoff_iso(),))
 
         if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
             created_at = _now_iso()
@@ -186,7 +195,11 @@ def authenticate(login: str, password: str) -> UserInfo | None:
         return None
     with _connection() as conn:
         row = conn.execute(
-            "SELECT id, login, full_name, role, password_hash FROM users WHERE login = ?",
+            """
+            SELECT id, login, full_name, role, password_hash
+            FROM users
+            WHERE login = ? COLLATE NOCASE
+            """,
             (normalized,),
         ).fetchone()
     if row is None or not _verify_password(password, row["password_hash"]):
@@ -207,9 +220,6 @@ def create_session(user_id: int) -> str:
 def get_session_user(token: str | None) -> UserInfo | None:
     if not token:
         return None
-    cutoff = (
-        datetime.now(timezone.utc) - timedelta(days=SESSION_TTL_DAYS)
-    ).isoformat(timespec="seconds").replace("+00:00", "Z")
     with _connection() as conn:
         row = conn.execute(
             """
@@ -218,7 +228,7 @@ def get_session_user(token: str | None) -> UserInfo | None:
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ? AND s.created_at >= ?
             """,
-            (token, cutoff),
+            (token, _session_cutoff_iso()),
         ).fetchone()
     return _user_info(row) if row is not None else None
 

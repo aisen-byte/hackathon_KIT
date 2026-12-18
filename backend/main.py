@@ -293,6 +293,8 @@ def get_history(
 ) -> list[HistoryItem]:
     if user.role == "teacher":
         return database.list_reports(teacher_id=user.id)
+    if teacher_id is not None and database.get_teacher(teacher_id) is None:
+        raise HTTPException(status_code=404, detail="Педагог не найден.")
     return database.list_reports(teacher_id=teacher_id)
 
 

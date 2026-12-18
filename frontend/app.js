@@ -805,21 +805,19 @@
         ),
       );
       const meta = createElement('span', 'history-card__meta');
-      meta.append(
-        createElement('span', 'history-card__meta-item', `Логин: ${teacher.login}`),
-      );
+      meta.append(createElement('span', '', `Логин: ${teacher.login}`));
       const count = Number(teacher.lesson_count) || 0;
       meta.append(
         createElement(
           'span',
-          'history-card__meta-item',
+          '',
           `${count} ${pluralize(count, ['урок', 'урока', 'уроков'])}`,
         ),
       );
       meta.append(
         createElement(
           'span',
-          'history-card__meta-item',
+          '',
           teacher.last_lesson_at
             ? `Последний: ${formatDateTime(teacher.last_lesson_at)}`
             : 'Уроков пока нет',
@@ -864,16 +862,10 @@
         createElement('span', 'history-card__topic', textOr(item.topic, 'Тема не определена')),
       );
       const meta = createElement('span', 'history-card__meta');
-      meta.append(
-        createElement('span', 'history-card__meta-item', formatDateTime(item.created_at)),
-      );
+      meta.append(createElement('span', '', formatDateTime(item.created_at)));
       if (showTeacher) {
         meta.append(
-          createElement(
-            'span',
-            'history-card__meta-item',
-            textOr(item.teacher_name, 'Педагог не указан'),
-          ),
+          createElement('span', '', textOr(item.teacher_name, 'Педагог не указан')),
         );
       }
       main.append(meta);
@@ -1090,11 +1082,14 @@
   }
 
   async function ensureUploadTeachers() {
+    const requestUser = state.user;
     try {
       const teachers = await api.getTeachers();
+      if (state.user !== requestUser) return;
       state.teachers = Array.isArray(teachers) ? teachers : [];
       populateUploadTeachers(state.teachers);
     } catch (error) {
+      if (state.user !== requestUser) return;
       if (isUnauthorized(error)) handleSignedOut();
     }
   }
@@ -1188,6 +1183,7 @@
 
   async function handleLoginSubmit(event) {
     event.preventDefault();
+    if (dom.loginBtn.disabled) return;
     const login = dom.loginUsername.value.trim();
     const password = dom.loginPassword.value;
     if (!login || !password) {
@@ -1658,6 +1654,7 @@
       renderVideoSummary(data);
       setStatusMessage(dom.videoStatus, '');
     } catch (error) {
+      if (state.user !== requestUser) return;
       setStatusMessage(dom.videoStatus, '');
       if (isUnauthorized(error)) {
         handleSignedOut();
@@ -1667,7 +1664,7 @@
         errorMessage(error, 'Не удалось составить конспект видео. Попробуйте ещё раз.'),
       );
     } finally {
-      setVideoBusy(false);
+      if (state.user === requestUser) setVideoBusy(false);
     }
   }
 

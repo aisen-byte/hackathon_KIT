@@ -54,12 +54,6 @@ _VK_HOSTS = {
 }
 _RUTUBE_HOSTS = {"rutube.ru", "www.rutube.ru", "m.rutube.ru"}
 
-PLATFORM_LABELS: dict[PlatformName, str] = {
-    "youtube": "YouTube",
-    "vk": "VK Video",
-    "rutube": "RuTube",
-}
-
 # Сначала берём самую лёгкую аудиодорожку, чтобы меньше качать; если её нет — любую.
 _AUDIO_FORMAT = (
     "bestaudio[abr<=64]/bestaudio[ext=m4a]/bestaudio[ext=webm]/"
