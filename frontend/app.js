@@ -1,6 +1,6 @@
 /*
  * LessonLens — клиентская логика.
- * Разделы файла: конфигурация, DOM, API, утилиты, рендер отчёта, история,
+ * Разделы файла: конфигурация, DOM, API, утилиты, рендер отчёта, личный кабинет,
  * загрузка файла и визуализатор, конспект видео, навигация и инициализация.
  */
 (() => {
@@ -27,11 +27,19 @@
   };
 
   const VIEW_TITLES = {
+    login: 'LessonLens — вход',
+    cabinet: 'LessonLens — личный кабинет',
     upload: 'LessonLens — анализ учебных занятий',
     video: 'LessonLens — конспект видео',
     report: 'LessonLens — отчёт о занятии',
-    history: 'LessonLens — история разборов',
   };
+
+  const ROLE_LABELS = {
+    teacher: 'Педагог',
+    methodist: 'Методист',
+  };
+
+  const TOTAL_CHECKLIST_POINTS = 10;
 
   const PLATFORM_LABELS = {
     youtube: 'YouTube',
@@ -52,22 +60,55 @@
   const $ = (id) => document.getElementById(id);
 
   const dom = {
+    nav: $('app-nav'),
     navButtons: Array.from(document.querySelectorAll('[data-nav-view]')),
+    userBox: $('user-box'),
+    userName: $('user-name'),
+    userRole: $('user-role'),
+    logoutBtn: $('logout-btn'),
+
     views: {
+      login: $('view-login'),
+      cabinet: $('view-cabinet'),
       upload: $('view-upload'),
       video: $('view-video'),
       report: $('view-report'),
-      history: $('view-history'),
     },
     headings: {
+      login: $('login-title'),
+      cabinet: $('methodist-title'),
       upload: $('upload-title'),
       video: $('video-title'),
       report: $('report-title'),
-      history: $('history-title'),
     },
 
+    loginForm: $('login-form'),
+    loginUsername: $('login-username'),
+    loginPassword: $('login-password'),
+    loginBtn: $('login-btn'),
+    loginError: $('login-error'),
+
+    methodistTeachers: $('methodist-teachers'),
+    teachersStatus: $('teachers-status'),
+    teachersList: $('teachers-list'),
+    teacherPanel: $('teacher-panel'),
+    teacherPanelToolbar: $('teacher-panel-toolbar'),
+    teacherBackBtn: $('teacher-back-btn'),
+    cabinetEyebrow: $('cabinet-eyebrow'),
+    cabinetTitle: $('cabinet-title'),
+    cabinetLead: $('cabinet-lead'),
+    cabinetStatus: $('cabinet-status'),
+    cabinetContent: $('cabinet-content'),
+    cabinetStats: $('cabinet-stats'),
+    cabinetProblems: $('cabinet-problems'),
+    cabinetComparison: $('cabinet-comparison'),
+    cabinetRecommendations: $('cabinet-recommendations'),
+    cabinetLessonsTitle: $('cabinet-lessons-title'),
+    lessonsList: $('lessons-list'),
+
     uploadForm: $('upload-form'),
-    teacherName: $('teacher-name'),
+    uploadTeacherField: $('upload-teacher-field'),
+    uploadTeacher: $('upload-teacher'),
     fileInput: $('file-input'),
     dropZone: $('drop-zone'),
     selectedFile: $('selected-file'),
@@ -103,8 +144,10 @@
     reportContent: $('report-content'),
     reportStatus: $('report-status'),
     reportScoreBox: document.querySelector('.report-score'),
+    reportChecklistScoreBox: document.querySelector('.report-score--secondary'),
     reportTopic: $('report-title'),
     reportScore: $('report-score'),
+    reportChecklistScore: $('report-checklist-score'),
     reportTeacher: $('report-teacher'),
     reportDate: $('report-date'),
     reportFilename: $('report-filename'),
@@ -120,20 +163,20 @@
     reportTranscriptText: $('report-transcript-text'),
     reportBackBtn: $('report-back-btn'),
     reportNewBtn: $('report-new-btn'),
-
-    historyStatus: $('history-status'),
-    historyList: $('history-list'),
   };
 
   // ---------- Состояние ----------
 
   const state = {
-    view: 'upload',
+    view: 'login',
+    user: null,
+    teachers: [],
+    selectedTeacherId: null,
     selectedFile: null,
     analyzing: false,
     videoBusy: false,
     videoResult: null,
-    historyRequest: 0,
+    cabinetRequest: 0,
     reportRequest: 0,
   };
 
@@ -206,6 +249,23 @@
   }
 
   const api = {
+    login: (credentials) =>
+      request(`${API_BASE}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(credentials),
+      }),
+    logout: () => request(`${API_BASE}/auth/logout`, { method: 'POST' }),
+    me: () => request(`${API_BASE}/auth/me`),
+    getTeachers: () => request(`${API_BASE}/teachers`),
+    getInsights: (teacherId) =>
+      request(
+        `${API_BASE}/insights${
+          teacherId !== null && teacherId !== undefined
+            ? `?teacher_id=${encodeURIComponent(teacherId)}`
+            : ''
+        }`,
+      ),
     analyze: (formData) =>
       request(`${API_BASE}/analyze`, { method: 'POST', body: formData }),
     summarizeVideo: (url) =>
@@ -214,12 +274,23 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url }),
       }),
-    getHistory: () => request(`${API_BASE}/history`),
+    getHistory: (teacherId) =>
+      request(
+        `${API_BASE}/history${
+          teacherId !== null && teacherId !== undefined
+            ? `?teacher_id=${encodeURIComponent(teacherId)}`
+            : ''
+        }`,
+      ),
     getReport: (id) => request(`${API_BASE}/report/${encodeURIComponent(id)}`),
   };
 
   function errorMessage(error, fallback) {
     return error instanceof ApiError && error.message ? error.message : fallback;
+  }
+
+  function isUnauthorized(error) {
+    return error instanceof ApiError && error.status === 401;
   }
 
   // ---------- Утилиты и общие DOM-помощники ----------
@@ -358,6 +429,18 @@
     node.textContent = text;
     node.dataset.state = status;
     node.setAttribute('role', status === 'error' ? 'alert' : 'status');
+  }
+
+  // ---------- Ошибки на экране входа ----------
+
+  function showLoginError(message) {
+    dom.loginError.textContent = message;
+    dom.loginError.hidden = false;
+  }
+
+  function hideLoginError() {
+    dom.loginError.hidden = true;
+    dom.loginError.textContent = '';
   }
 
   // ---------- Ошибки на экране загрузки ----------
@@ -627,6 +710,25 @@
       );
     }
 
+    const hasChecklistScore =
+      data.checklist_score !== null &&
+      data.checklist_score !== undefined &&
+      data.checklist_score !== '';
+    const rawChecklistScore = hasChecklistScore ? Number(data.checklist_score) : NaN;
+    const checklistScore = Number.isFinite(rawChecklistScore)
+      ? rawChecklistScore
+      : null;
+    dom.reportChecklistScore.textContent =
+      checklistScore === null ? '—' : String(checklistScore);
+    if (dom.reportChecklistScoreBox) {
+      dom.reportChecklistScoreBox.setAttribute(
+        'aria-label',
+        checklistScore === null
+          ? 'Оценка по чек-листу не определена'
+          : `Оценка по чек-листу: ${checklistScore} из ${TOTAL_CHECKLIST_POINTS}`,
+      );
+    }
+
     dom.reportTeacher.textContent = textOr(data.teacher_name, 'Не указан');
     dom.reportDate.textContent = formatDateTime(data.created_at);
     dom.reportFilename.textContent = textOr(data.filename, '—');
@@ -647,28 +749,111 @@
     dom.reportContent.hidden = false;
   }
 
-  // ---------- История и открытие отчёта ----------
+  // ---------- Личный кабинет ----------
 
-  function renderHistory(items) {
-    dom.historyList.replaceChildren();
+  function formatAverage(value) {
+    if (value === null || value === undefined || value === '') return '—';
+    const number = Number(value);
+    return Number.isFinite(number) ? String(Math.round(number * 10) / 10) : '—';
+  }
 
-    if (!Array.isArray(items) || items.length === 0) {
-      const empty = createElement('div', 'empty-state');
-      empty.append(
-        createElement(
-          'p',
-          'empty-state__text',
-          'Разборов пока нет. Загрузите первое занятие — сохранённые отчёты появятся здесь.',
-        ),
-      );
-      const button = createElement('button', 'btn btn--primary', 'Загрузить занятие');
-      button.type = 'button';
-      button.dataset.action = 'go-upload';
-      empty.append(button);
-      dom.historyList.append(empty);
+  function stageLabel(key) {
+    const stage = CHECKLIST_STAGES.find((item) => item.key === key);
+    return stage ? stage.label : key;
+  }
+
+  function createStatCard(label, value, hint) {
+    const card = createElement('div', 'stat-card');
+    card.append(createElement('span', 'stat-card__value', value));
+    card.append(createElement('span', 'stat-card__label', label));
+    if (hint) card.append(createElement('span', 'stat-card__hint', hint));
+    return card;
+  }
+
+  function renderCabinetError(container, message, retryAction) {
+    container.replaceChildren();
+    const box = createElement('div', 'empty-state empty-state--error');
+    box.setAttribute('role', 'alert');
+    box.append(createElement('p', 'empty-state__text', message));
+    const retry = createElement('button', 'btn btn--secondary', 'Повторить');
+    retry.type = 'button';
+    retry.dataset.action = retryAction;
+    box.append(retry);
+    container.append(box);
+  }
+
+  function renderTeacherCards(teachers) {
+    dom.teachersList.replaceChildren();
+    if (!Array.isArray(teachers) || teachers.length === 0) {
+      const box = createElement('div', 'empty-state');
+      box.append(createElement('p', 'empty-state__text', 'Педагоги пока не заведены.'));
+      dom.teachersList.append(box);
       return;
     }
 
+    teachers.forEach((teacher) => {
+      const card = createElement('button', 'history-card');
+      card.type = 'button';
+      card.dataset.teacherId = String(teacher.id);
+
+      const main = createElement('span', 'history-card__main');
+      main.append(
+        createElement(
+          'span',
+          'history-card__topic',
+          textOr(teacher.full_name, teacher.login),
+        ),
+      );
+      const meta = createElement('span', 'history-card__meta');
+      meta.append(
+        createElement('span', 'history-card__meta-item', `Логин: ${teacher.login}`),
+      );
+      const count = Number(teacher.lesson_count) || 0;
+      meta.append(
+        createElement(
+          'span',
+          'history-card__meta-item',
+          `${count} ${pluralize(count, ['урок', 'урока', 'уроков'])}`,
+        ),
+      );
+      meta.append(
+        createElement(
+          'span',
+          'history-card__meta-item',
+          teacher.last_lesson_at
+            ? `Последний: ${formatDateTime(teacher.last_lesson_at)}`
+            : 'Уроков пока нет',
+        ),
+      );
+      main.append(meta);
+
+      const score = createElement('span', 'history-card__score');
+      score.append(
+        createElement('span', 'history-card__score-value', formatAverage(teacher.average_score)),
+      );
+      score.append(createElement('span', 'history-card__score-label', 'средний балл'));
+
+      card.append(main, score);
+      dom.teachersList.append(card);
+    });
+  }
+
+  function renderLessonCards(items) {
+    dom.lessonsList.replaceChildren();
+    if (!Array.isArray(items) || items.length === 0) {
+      const empty = createElement('div', 'empty-state');
+      empty.append(createElement('p', 'empty-state__text', 'Здесь появятся разборы занятий.'));
+      if (state.user && state.user.role === 'teacher') {
+        const button = createElement('button', 'btn btn--primary', 'Загрузить занятие');
+        button.type = 'button';
+        button.dataset.action = 'go-upload';
+        empty.append(button);
+      }
+      dom.lessonsList.append(empty);
+      return;
+    }
+
+    const showTeacher = state.user && state.user.role === 'methodist';
     items.forEach((item) => {
       const card = createElement('button', 'history-card');
       card.type = 'button';
@@ -676,19 +861,21 @@
 
       const main = createElement('span', 'history-card__main');
       main.append(
-        createElement('span', 'history-card__topic', item.topic || 'Тема не определена'),
+        createElement('span', 'history-card__topic', textOr(item.topic, 'Тема не определена')),
       );
       const meta = createElement('span', 'history-card__meta');
       meta.append(
         createElement('span', 'history-card__meta-item', formatDateTime(item.created_at)),
       );
-      meta.append(
-        createElement(
-          'span',
-          'history-card__meta-item',
-          textOr(item.teacher_name, 'Педагог не указан'),
-        ),
-      );
+      if (showTeacher) {
+        meta.append(
+          createElement(
+            'span',
+            'history-card__meta-item',
+            textOr(item.teacher_name, 'Педагог не указан'),
+          ),
+        );
+      }
       main.append(meta);
 
       const score = createElement('span', 'history-card__score');
@@ -696,40 +883,342 @@
       score.append(createElement('span', 'history-card__score-label', 'из 10'));
 
       card.append(main, score);
-      dom.historyList.append(card);
+      dom.lessonsList.append(card);
     });
   }
 
-  function renderHistoryError(message) {
-    dom.historyList.replaceChildren();
-    const box = createElement('div', 'empty-state empty-state--error');
-    box.setAttribute('role', 'alert');
-    box.append(createElement('p', 'empty-state__text', message));
-    const retry = createElement('button', 'btn btn--secondary', 'Повторить');
-    retry.type = 'button';
-    retry.dataset.action = 'retry-history';
-    box.append(retry);
-    dom.historyList.append(box);
+  function renderInsights(insights) {
+    const data = asObject(insights);
+    dom.cabinetStats.replaceChildren(
+      createStatCard('Уроков в базе', data.lesson_count ?? 0),
+      createStatCard('Средний балл ИИ', formatAverage(data.average_score), 'из 10'),
+      createStatCard(
+        'Средняя оценка по чек-листу',
+        formatAverage(data.average_checklist_score),
+        'из 10',
+      ),
+    );
+
+    // Показатели и проблемы
+    dom.cabinetProblems.replaceChildren();
+    const createBlock = (title) => {
+      const block = createElement('section', 'speech-block');
+      block.append(createElement('h3', 'speech-block__title', title));
+      return block;
+    };
+
+    const stagesBlock = createBlock('Этапы занятия');
+    const stages = objectList(data.stages);
+    if (!stages.length) {
+      stagesBlock.append(createElement('p', 'muted', 'Пока нет данных по этапам.'));
+    } else {
+      const list = createElement('ul', 'stage-list');
+      stages.forEach((stage) => {
+        const row = createElement('li', 'stage-stat');
+        row.append(createElement('span', 'stage-stat__name', stageLabel(stage.stage)));
+        const badges = createElement('span', 'stage-stat__badges');
+        [
+          ['passed', 'Выполнено'],
+          ['partial', 'Частично'],
+          ['failed', 'Не выполнено'],
+        ].forEach(([status, title]) => {
+          const badge = createElement(
+            'span',
+            'badge',
+            `${title}: ${Number(stage[status]) || 0}`,
+          );
+          badge.dataset.status = status;
+          badges.append(badge);
+        });
+        row.append(badges);
+        list.append(row);
+      });
+      stagesBlock.append(list);
+    }
+    dom.cabinetProblems.append(stagesBlock);
+
+    const fillersBlock = createBlock('Слова-паразиты');
+    const fillers = objectList(data.filler_words);
+    if (!fillers.length) {
+      fillersBlock.append(createElement('p', 'muted', 'Слова-паразиты не обнаружены.'));
+    } else {
+      const rows = fillers.map((item) => {
+        const count = Number(item.count) || 0;
+        return `${textOr(item.word, '—')} — ${count} ${pluralize(count, ['раз', 'раза', 'раз'])}`;
+      });
+      fillersBlock.append(createList(rows, 'issues-list'));
+    }
+    dom.cabinetProblems.append(fillersBlock);
+
+    const issuesBlock = createBlock('Речевые недочёты');
+    const issues = stringList(data.speech_issues);
+    issuesBlock.append(
+      issues.length
+        ? createList(issues, 'issues-list')
+        : createElement('p', 'muted', 'Речевых недочётов не выявлено.'),
+    );
+    dom.cabinetProblems.append(issuesBlock);
+
+    const weakBlock = createBlock('Слабые места уроков');
+    const weakPoints = stringList(data.weak_points);
+    weakBlock.append(
+      weakPoints.length
+        ? createList(weakPoints, 'issues-list')
+        : createElement('p', 'muted', 'Слабые места не отмечены.'),
+    );
+    dom.cabinetProblems.append(weakBlock);
+
+    // Динамика за период
+    dom.cabinetComparison.replaceChildren();
+    const comparison = asObject(data.comparison);
+    const current = asObject(comparison.current);
+    const previous = asObject(comparison.previous);
+    const comparisonBlock = createBlock('Последние 30 дней vs предыдущие 30 дней');
+    if (comparison.delta === null || comparison.delta === undefined) {
+      comparisonBlock.append(
+        createElement(
+          'p',
+          'muted',
+          `За последние 30 дней: ${Number(current.lessons) || 0} уроков. ` +
+            'Для сравнения нужны уроки в двух соседних периодах.',
+        ),
+      );
+    } else {
+      const delta = Number(comparison.delta);
+      const sign = delta > 0 ? '+' : '';
+      comparisonBlock.append(
+        createElement(
+          'p',
+          'panel-text',
+          `Сейчас: ${Number(current.lessons) || 0} уроков, средний балл ${formatAverage(current.average_score)}. ` +
+            `Ранее: ${Number(previous.lessons) || 0} уроков, средний балл ${formatAverage(previous.average_score)}. ` +
+            `Изменение: ${sign}${delta}.`,
+        ),
+      );
+    }
+    dom.cabinetComparison.append(comparisonBlock);
+
+    const trendBlock = createBlock('Оценки по урокам');
+    const trend = objectList(data.trend);
+    if (!trend.length) {
+      trendBlock.append(createElement('p', 'muted', 'Оценок пока нет.'));
+    } else {
+      const rows = trend
+        .map((item) => `${formatDateTime(item.created_at)} — ${item.score} из 10`)
+        .reverse();
+      trendBlock.append(createList(rows, 'issues-list'));
+    }
+    dom.cabinetComparison.append(trendBlock);
+
+    // Рекомендации
+    const recommendations = stringList(data.recommendations);
+    dom.cabinetRecommendations.replaceChildren(
+      recommendations.length
+        ? createList(recommendations, 'panel-list panel-list--positive')
+        : createElement('p', 'muted', 'Рекомендации появятся после первых разборов.'),
+    );
   }
 
-  async function loadHistory() {
-    const requestId = ++state.historyRequest;
-    setStatusMessage(dom.historyStatus, 'Загружаем историю...', 'loading');
-    dom.historyList.replaceChildren();
+  function showTeacherPanel(teacher) {
+    dom.methodistTeachers.hidden = true;
+    dom.teacherPanel.hidden = false;
+    dom.views.cabinet.setAttribute('aria-labelledby', 'cabinet-title');
+    const isMethodist = state.user && state.user.role === 'methodist';
+    dom.teacherPanelToolbar.hidden = !isMethodist;
+    dom.cabinetEyebrow.textContent = isMethodist ? 'Кабинет методиста' : 'Личный кабинет';
+    dom.cabinetTitle.textContent = isMethodist
+      ? textOr(teacher && teacher.full_name, 'Педагог')
+      : 'Кабинет педагога';
+    dom.cabinetLead.textContent = isMethodist
+      ? `Отчёты, показатели и рекомендации педагога ${textOr(teacher && teacher.login, '')}.`
+      : `${textOr(state.user && state.user.full_name, 'Педагог')}: ваши уроки, показатели, динамика и рекомендации.`;
+    dom.cabinetLessonsTitle.textContent = isMethodist ? 'Уроки педагога' : 'Мои уроки';
+  }
+
+  async function loadTeacherCabinet(teacherId) {
+    const requestId = ++state.cabinetRequest;
+    const isMethodist = state.user && state.user.role === 'methodist';
+    const teacher = isMethodist
+      ? state.teachers.find((item) => item.id === teacherId) || null
+      : state.user;
+    showTeacherPanel(teacher);
+    dom.cabinetContent.hidden = true;
+    setStatusMessage(dom.cabinetStatus, 'Загружаем данные кабинета...', 'loading');
 
     try {
-      const items = await api.getHistory();
-      if (requestId !== state.historyRequest) return;
-      setStatusMessage(dom.historyStatus, '');
-      renderHistory(items);
+      const [insights, lessons] = await Promise.all([
+        api.getInsights(isMethodist ? teacherId : null),
+        api.getHistory(isMethodist ? teacherId : null),
+      ]);
+      if (requestId !== state.cabinetRequest) return;
+      renderInsights(insights);
+      renderLessonCards(lessons);
+      setStatusMessage(dom.cabinetStatus, '');
+      dom.cabinetContent.hidden = false;
     } catch (error) {
-      if (requestId !== state.historyRequest) return;
-      setStatusMessage(dom.historyStatus, '');
-      renderHistoryError(
-        errorMessage(error, 'Не удалось загрузить историю разборов. Попробуйте ещё раз.'),
+      if (requestId !== state.cabinetRequest) return;
+      if (isUnauthorized(error)) {
+        handleSignedOut();
+        return;
+      }
+      setStatusMessage(
+        dom.cabinetStatus,
+        errorMessage(error, 'Не удалось загрузить кабинет. Попробуйте ещё раз.'),
+        'error',
+      );
+      const retry = createElement('button', 'btn btn--secondary btn--small', 'Повторить');
+      retry.type = 'button';
+      retry.dataset.action = 'retry-cabinet';
+      dom.cabinetStatus.append(retry);
+      dom.cabinetContent.hidden = true;
+    }
+  }
+
+  function populateUploadTeachers(teachers) {
+    dom.uploadTeacher.replaceChildren();
+    teachers.forEach((teacher) => {
+      const option = createElement('option', '', `${teacher.full_name} (${teacher.login})`);
+      option.value = String(teacher.id);
+      dom.uploadTeacher.append(option);
+    });
+    if (
+      state.selectedTeacherId !== null &&
+      teachers.some((teacher) => teacher.id === state.selectedTeacherId)
+    ) {
+      dom.uploadTeacher.value = String(state.selectedTeacherId);
+    }
+  }
+
+  async function ensureUploadTeachers() {
+    try {
+      const teachers = await api.getTeachers();
+      state.teachers = Array.isArray(teachers) ? teachers : [];
+      populateUploadTeachers(state.teachers);
+    } catch (error) {
+      if (isUnauthorized(error)) handleSignedOut();
+    }
+  }
+
+  async function loadTeachers() {
+    const requestId = ++state.cabinetRequest;
+    state.selectedTeacherId = null;
+    dom.teacherPanel.hidden = true;
+    dom.methodistTeachers.hidden = false;
+    dom.views.cabinet.setAttribute('aria-labelledby', 'methodist-title');
+    dom.teachersList.replaceChildren();
+    setStatusMessage(dom.teachersStatus, 'Загружаем педагогов...', 'loading');
+
+    try {
+      const teachers = await api.getTeachers();
+      if (requestId !== state.cabinetRequest) return;
+      state.teachers = Array.isArray(teachers) ? teachers : [];
+      renderTeacherCards(state.teachers);
+      populateUploadTeachers(state.teachers);
+      setStatusMessage(dom.teachersStatus, '');
+    } catch (error) {
+      if (requestId !== state.cabinetRequest) return;
+      if (isUnauthorized(error)) {
+        handleSignedOut();
+        return;
+      }
+      setStatusMessage(dom.teachersStatus, '');
+      renderCabinetError(
+        dom.teachersList,
+        errorMessage(error, 'Не удалось загрузить список педагогов. Попробуйте ещё раз.'),
+        'retry-teachers',
       );
     }
   }
+
+  function loadCabinet() {
+    if (!state.user) return;
+    if (state.user.role === 'teacher') {
+      loadTeacherCabinet(state.user.id);
+      return;
+    }
+    if (state.selectedTeacherId !== null) {
+      loadTeacherCabinet(state.selectedTeacherId);
+    } else {
+      loadTeachers();
+    }
+  }
+
+  function setUser(user) {
+    state.user = user;
+    dom.userBox.hidden = !user;
+    dom.nav.hidden = !user;
+    if (!user) {
+      state.teachers = [];
+      state.selectedTeacherId = null;
+      dom.uploadTeacher.replaceChildren();
+      dom.uploadTeacherField.hidden = true;
+      return;
+    }
+    dom.userName.textContent = textOr(user.full_name, user.login);
+    dom.userRole.textContent = ROLE_LABELS[user.role] || user.role || '';
+    dom.userRole.dataset.tone = user.role === 'methodist' ? 'success' : 'neutral';
+    dom.uploadTeacherField.hidden = user.role !== 'methodist';
+  }
+
+  function handleSignedOut() {
+    state.cabinetRequest += 1;
+    state.reportRequest += 1;
+    if (state.analyzing) endAnalysisUi();
+    setVideoBusy(false);
+    setUser(null);
+    clearSelectedFile();
+    hideUploadError();
+    hideVideoError();
+    dom.reportContent.hidden = true;
+    dom.cabinetContent.hidden = true;
+    dom.cabinetStats.replaceChildren();
+    dom.cabinetProblems.replaceChildren();
+    dom.cabinetComparison.replaceChildren();
+    dom.cabinetRecommendations.replaceChildren();
+    dom.lessonsList.replaceChildren();
+    dom.teachersList.replaceChildren();
+    dom.videoResult.hidden = true;
+    state.videoResult = null;
+    setStatusMessage(dom.reportStatus, '');
+    setStatusMessage(dom.cabinetStatus, '');
+    setStatusMessage(dom.teachersStatus, '');
+    setStatusMessage(dom.videoStatus, '');
+    showView('login', { focus: true });
+  }
+
+  async function handleLoginSubmit(event) {
+    event.preventDefault();
+    const login = dom.loginUsername.value.trim();
+    const password = dom.loginPassword.value;
+    if (!login || !password) {
+      showLoginError('Введите логин и пароль.');
+      return;
+    }
+
+    hideLoginError();
+    dom.loginBtn.disabled = true;
+    try {
+      const user = await api.login({ login, password });
+      dom.loginPassword.value = '';
+      setUser(user);
+      showView('cabinet', { focus: true });
+    } catch (error) {
+      showLoginError(errorMessage(error, 'Не удалось войти. Попробуйте ещё раз.'));
+    } finally {
+      dom.loginBtn.disabled = false;
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await api.logout();
+    } catch {
+      // Сессия могла уже истечь — всё равно возвращаем экран входа.
+    }
+    handleSignedOut();
+  }
+
+  // ---------- Открытие отчёта ----------
 
   async function openReport(id) {
     if (!id) return;
@@ -746,6 +1235,10 @@
       dom.headings.report.focus({ preventScroll: true });
     } catch (error) {
       if (requestId !== state.reportRequest) return;
+      if (isUnauthorized(error)) {
+        handleSignedOut();
+        return;
+      }
       dom.reportContent.hidden = true;
       setStatusMessage(
         dom.reportStatus,
@@ -978,6 +1471,7 @@
     dom.navButtons.forEach((button) => {
       button.disabled = true;
     });
+    dom.logoutBtn.disabled = true;
     updateUploadControls();
     startLoader();
   }
@@ -990,6 +1484,7 @@
     dom.navButtons.forEach((button) => {
       button.disabled = false;
     });
+    dom.logoutBtn.disabled = false;
     updateUploadControls();
   }
 
@@ -1002,21 +1497,36 @@
       return;
     }
 
+    const isMethodist = state.user && state.user.role === 'methodist';
     const formData = new FormData();
     formData.append('file', state.selectedFile, state.selectedFile.name);
-    const teacherName = dom.teacherName.value.trim();
-    if (teacherName) formData.append('teacher_name', teacherName);
+    if (isMethodist) {
+      if (!dom.uploadTeacher.value) {
+        showUploadError('Выберите педагога для разбора.');
+        return;
+      }
+      formData.append('teacher_id', dom.uploadTeacher.value);
+    }
 
+    const requestUser = state.user;
     beginAnalysisUi();
     try {
       const report = await api.analyze(formData);
       endAnalysisUi();
       clearSelectedFile();
+      if (state.user !== requestUser) return;
       state.reportRequest += 1;
+      if (isMethodist && report && report.teacher_id !== null && report.teacher_id !== undefined) {
+        state.selectedTeacherId = report.teacher_id;
+      }
       renderReport(report);
       showView('report', { focus: true });
     } catch (error) {
       endAnalysisUi();
+      if (isUnauthorized(error)) {
+        handleSignedOut();
+        return;
+      }
       showUploadError(
         errorMessage(error, 'Не удалось проанализировать занятие. Попробуйте ещё раз.'),
       );
@@ -1141,12 +1651,18 @@
       'loading',
     );
 
+    const requestUser = state.user;
     try {
       const data = await api.summarizeVideo(url);
+      if (state.user !== requestUser) return;
       renderVideoSummary(data);
       setStatusMessage(dom.videoStatus, '');
     } catch (error) {
       setStatusMessage(dom.videoStatus, '');
+      if (isUnauthorized(error)) {
+        handleSignedOut();
+        return;
+      }
       showVideoError(
         errorMessage(error, 'Не удалось составить конспект видео. Попробуйте ещё раз.'),
       );
@@ -1189,11 +1705,22 @@
       }
     });
 
-    document.title = VIEW_TITLES[name] || VIEW_TITLES.upload;
+    document.title = VIEW_TITLES[name] || VIEW_TITLES.cabinet;
     window.scrollTo({ top: 0, left: 0 });
 
-    if (name === 'history') {
-      loadHistory();
+    if (name === 'cabinet' && state.user) {
+      loadCabinet();
+    }
+
+    if (name === 'upload' && state.user && state.user.role === 'methodist') {
+      if (!state.teachers.length) {
+        ensureUploadTeachers();
+      } else if (
+        state.selectedTeacherId !== null &&
+        state.teachers.some((teacher) => teacher.id === state.selectedTeacherId)
+      ) {
+        dom.uploadTeacher.value = String(state.selectedTeacherId);
+      }
     }
 
     if (focus) {
@@ -1209,12 +1736,15 @@
   function bindEvents() {
     dom.navButtons.forEach((button) => {
       button.addEventListener('click', () => {
-        if (state.analyzing) return;
+        if (state.analyzing || !state.user) return;
         const target = button.dataset.navView;
-        if (target === state.view && target !== 'history') return;
+        if (target === state.view) return;
         showView(target, { focus: true });
       });
     });
+
+    dom.loginForm.addEventListener('submit', handleLoginSubmit);
+    dom.logoutBtn.addEventListener('click', handleLogout);
 
     dom.uploadForm.addEventListener('submit', handleAnalyzeSubmit);
 
@@ -1302,7 +1832,37 @@
       setRole(roles[nextIndex], true);
     });
 
-    dom.historyList.addEventListener('click', (event) => {
+    dom.teachersList.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+
+      const actionButton = target.closest('[data-action]');
+      if (actionButton) {
+        if (actionButton.dataset.action === 'retry-teachers') loadTeachers();
+        return;
+      }
+
+      const card = target.closest('[data-teacher-id]');
+      if (!card) return;
+      const teacherId = Number(card.dataset.teacherId);
+      if (!Number.isFinite(teacherId)) return;
+      state.selectedTeacherId = teacherId;
+      showView('cabinet', { focus: true });
+    });
+
+    dom.teacherBackBtn.addEventListener('click', () => {
+      state.selectedTeacherId = null;
+      showView('cabinet', { focus: true });
+    });
+
+    dom.cabinetStatus.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && target.closest('[data-action="retry-cabinet"]')) {
+        loadCabinet();
+      }
+    });
+
+    dom.lessonsList.addEventListener('click', (event) => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
 
@@ -1310,8 +1870,6 @@
       if (actionButton) {
         if (actionButton.dataset.action === 'go-upload') {
           showView('upload', { focus: true });
-        } else if (actionButton.dataset.action === 'retry-history') {
-          loadHistory();
         }
         return;
       }
@@ -1321,7 +1879,7 @@
     });
 
     dom.reportBackBtn.addEventListener('click', () => {
-      showView('history', { focus: true });
+      showView('cabinet', { focus: true });
     });
 
     dom.reportNewBtn.addEventListener('click', () => {
@@ -1340,13 +1898,19 @@
     webApp.expand();
   }
 
-  function init() {
+  async function init() {
     initTelegram();
     bindEvents();
     setRole('teacher');
     updateUploadControls();
     renderSelectedFile();
-    showView('upload');
+    try {
+      const user = await api.me();
+      setUser(user);
+      showView('cabinet');
+    } catch {
+      showView('login');
+    }
   }
 
   init();

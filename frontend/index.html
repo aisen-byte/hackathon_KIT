@@ -18,20 +18,22 @@
   <body>
     <header class="app-header">
       <div class="container app-header__inner">
-        <button type="button" class="brand" data-nav-view="upload" aria-label="LessonLens — новый разбор">
+        <button type="button" class="brand" data-nav-view="cabinet" aria-label="LessonLens — личный кабинет">
           <span class="brand__name">LessonLens</span>
           <span class="brand__tagline">ИИ-разбор учебных занятий</span>
         </button>
 
-        <nav class="app-nav" aria-label="Основная навигация">
-          <button type="button" class="nav-btn" data-nav-view="upload" aria-current="page">
-            Новый разбор
-          </button>
-          <button type="button" class="nav-btn" data-nav-view="video">
-            Конспект видео
-          </button>
-          <button type="button" class="nav-btn" data-nav-view="history">История</button>
+        <nav id="app-nav" class="app-nav" aria-label="Основная навигация" hidden>
+          <button type="button" class="nav-btn" data-nav-view="cabinet">Кабинет</button>
+          <button type="button" class="nav-btn" data-nav-view="upload">Новый разбор</button>
+          <button type="button" class="nav-btn" data-nav-view="video">Конспект видео</button>
         </nav>
+
+        <div id="user-box" class="user-box" hidden>
+          <span id="user-name" class="user-box__name"></span>
+          <span id="user-role" class="badge" data-tone="neutral"></span>
+          <button type="button" id="logout-btn" class="btn btn--ghost btn--small">Выйти</button>
+        </div>
       </div>
     </header>
 
@@ -40,6 +42,129 @@
     </noscript>
 
     <main class="container app-main">
+      <!-- ЭКРАН 0: вход -->
+      <section
+        id="view-login"
+        class="view"
+        data-view="login"
+        aria-labelledby="login-title"
+        tabindex="-1"
+        hidden
+      >
+        <header class="view-heading">
+          <p class="eyebrow">Личный кабинет</p>
+          <h1 id="login-title" tabindex="-1">Вход в LessonLens</h1>
+          <p class="view-lead">
+            Педагог видит базу своих уроков, показатели и рекомендации. Методист —
+            список педагогов, их отчёты и динамику занятий.
+          </p>
+        </header>
+
+        <form id="login-form" class="card upload-form login-form" novalidate>
+          <div class="field">
+            <label class="field__label" for="login-username">Логин</label>
+            <input
+              id="login-username"
+              class="field__control"
+              name="login"
+              type="text"
+              autocomplete="username"
+              maxlength="64"
+              required
+            >
+          </div>
+
+          <div class="field">
+            <label class="field__label" for="login-password">Пароль</label>
+            <input
+              id="login-password"
+              class="field__control"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              maxlength="200"
+              required
+            >
+          </div>
+
+          <div id="login-error" class="alert alert--error" role="alert" hidden></div>
+
+          <div class="upload-form__actions">
+            <button type="submit" id="login-btn" class="btn btn--primary">Войти</button>
+            <p class="form-note">
+              Демо-доступы: методист <code>methodist / methodist123</code>,
+              педагоги <code>teacher / teacher123</code> и <code>petrov / petrov123</code>.
+            </p>
+          </div>
+        </form>
+      </section>
+
+      <!-- ЭКРАН: личный кабинет -->
+      <section
+        id="view-cabinet"
+        class="view"
+        data-view="cabinet"
+        aria-labelledby="cabinet-title"
+        tabindex="-1"
+        hidden
+      >
+        <div id="methodist-teachers" class="cabinet-pane" hidden>
+          <header class="view-heading">
+            <p class="eyebrow">Кабинет методиста</p>
+            <h1 id="methodist-title" tabindex="-1">Педагоги</h1>
+            <p class="view-lead">
+              Выберите педагога, чтобы посмотреть его уроки, показатели, проблемы
+              и рекомендации.
+            </p>
+          </header>
+
+          <p id="teachers-status" class="state-message" role="status" hidden></p>
+          <div id="teachers-list" class="history-list"></div>
+        </div>
+
+        <div id="teacher-panel" class="cabinet-pane" hidden>
+          <div class="report-toolbar" id="teacher-panel-toolbar" hidden>
+            <button type="button" id="teacher-back-btn" class="btn btn--ghost">
+              ← К списку педагогов
+            </button>
+          </div>
+
+          <header class="view-heading">
+            <p class="eyebrow" id="cabinet-eyebrow">Личный кабинет</p>
+            <h1 id="cabinet-title" tabindex="-1">Кабинет педагога</h1>
+            <p id="cabinet-lead" class="view-lead"></p>
+          </header>
+
+          <p id="cabinet-status" class="state-message" role="status" hidden></p>
+
+          <div id="cabinet-content" class="report" hidden>
+            <div id="cabinet-stats" class="stats-grid"></div>
+
+            <div class="report-grid">
+              <section class="card report-section" aria-labelledby="cabinet-problems-title">
+                <h2 id="cabinet-problems-title" class="section-title">Показатели и проблемы</h2>
+                <div id="cabinet-problems" class="speech"></div>
+              </section>
+
+              <section class="card report-section" aria-labelledby="cabinet-dynamics-title">
+                <h2 id="cabinet-dynamics-title" class="section-title">Динамика за период</h2>
+                <div id="cabinet-comparison" class="speech"></div>
+              </section>
+            </div>
+
+            <section class="card report-section" aria-labelledby="cabinet-recommendations-title">
+              <h2 id="cabinet-recommendations-title" class="section-title">Рекомендации</h2>
+              <div id="cabinet-recommendations"></div>
+            </section>
+
+            <section class="card report-section" aria-labelledby="cabinet-lessons-title">
+              <h2 id="cabinet-lessons-title" class="section-title">Уроки</h2>
+              <div id="lessons-list" class="history-list"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+
       <!-- ЭКРАН 1: загрузка записи -->
       <section
         id="view-upload"
@@ -47,6 +172,7 @@
         data-view="upload"
         aria-labelledby="upload-title"
         tabindex="-1"
+        hidden
       >
         <header class="view-heading">
           <p class="eyebrow">Анализ занятия</p>
@@ -58,19 +184,9 @@
         </header>
 
         <form id="upload-form" class="card upload-form" novalidate>
-          <div class="field">
-            <label class="field__label" for="teacher-name">
-              Имя педагога <span class="field__hint">необязательно</span>
-            </label>
-            <input
-              id="teacher-name"
-              class="field__control"
-              name="teacher_name"
-              type="text"
-              maxlength="120"
-              autocomplete="name"
-              placeholder="Например, Анна Ивановна"
-            >
+          <div class="field" id="upload-teacher-field" hidden>
+            <label class="field__label" for="upload-teacher">Педагог</label>
+            <select id="upload-teacher" class="field__control" name="teacher_id"></select>
           </div>
 
           <div class="field">
@@ -239,7 +355,7 @@
       >
         <div class="report-toolbar">
           <button type="button" id="report-back-btn" class="btn btn--ghost">
-            ← К истории
+            ← В кабинет
           </button>
           <button type="button" id="report-new-btn" class="btn btn--ghost">
             Новый разбор
@@ -270,9 +386,15 @@
               </dl>
             </div>
 
-            <div class="report-score" aria-label="Общая оценка">
-              <span id="report-score" class="report-score__value" data-report-field="overall_score">—</span>
-              <span class="report-score__label">из 10</span>
+            <div class="report-scores">
+              <div class="report-score" aria-label="Общая оценка">
+                <span id="report-score" class="report-score__value" data-report-field="overall_score">—</span>
+                <span class="report-score__label">оценка ИИ, из 10</span>
+              </div>
+              <div class="report-score report-score--secondary" aria-label="Оценка по чек-листу">
+                <span id="report-checklist-score" class="report-score__value">—</span>
+                <span class="report-score__label">чек-лист, из 10</span>
+              </div>
             </div>
           </header>
 
@@ -346,28 +468,6 @@
             </div>
           </details>
         </article>
-      </section>
-
-      <!-- ЭКРАН 4: история -->
-      <section
-        id="view-history"
-        class="view"
-        data-view="history"
-        aria-labelledby="history-title"
-        tabindex="-1"
-        hidden
-      >
-        <header class="view-heading">
-          <p class="eyebrow">Архив</p>
-          <h1 id="history-title" tabindex="-1">История разборов</h1>
-          <p class="view-lead">
-            Откройте любой сохранённый разбор, чтобы посмотреть чек-лист, метрики речи
-            и полный транскрипт занятия.
-          </p>
-        </header>
-
-        <p id="history-status" class="state-message" role="status" hidden></p>
-        <div id="history-list" class="history-list"></div>
       </section>
     </main>
   </body>

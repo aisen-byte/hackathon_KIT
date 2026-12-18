@@ -35,6 +35,11 @@ class GigaChatModeTestCase(unittest.TestCase):
         )
         self._client_context = TestClient(app)
         self.client = self._client_context.__enter__()
+        login = self.client.post(
+            "/api/auth/login",
+            json={"login": "teacher", "password": "teacher123"},
+        )
+        self.assertEqual(login.status_code, 200)
 
     def tearDown(self) -> None:
         self._client_context.__exit__(None, None, None)

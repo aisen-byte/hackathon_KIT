@@ -23,6 +23,11 @@ class DemoModeTestCase(unittest.TestCase):
         )
         self._client_context = TestClient(app)
         self.client = self._client_context.__enter__()
+        login = self.client.post(
+            "/api/auth/login",
+            json={"login": "teacher", "password": "teacher123"},
+        )
+        self.assertEqual(login.status_code, 200)
 
     def tearDown(self) -> None:
         self._client_context.__exit__(None, None, None)
@@ -37,12 +42,11 @@ class DemoModeTestCase(unittest.TestCase):
         response = self.client.post(
             "/api/analyze",
             files={"file": ("urok.webm", b"demo-audio", "audio/webm")},
-            data={"teacher_name": "Анна Петровна"},
         )
         self.assertEqual(response.status_code, 201)
         report = response.json()
 
-        self.assertEqual(report["teacher_name"], "Анна Петровна")
+        self.assertEqual(report["teacher_name"], "Анна Иванова")
         self.assertEqual(report["filename"], "urok.webm")
         self.assertTrue(report["transcript"])
         self.assertIn(report["overall_score"], range(1, 11))

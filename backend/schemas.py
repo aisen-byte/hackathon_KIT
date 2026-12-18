@@ -3,10 +3,20 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 StageStatus = Literal["passed", "partial", "failed"]
 TempoRating = Literal["медленный", "нормальный", "быстрый"]
+Role = Literal["teacher", "methodist"]
+
+STAGE_KEYS = (
+    "greeting",
+    "goal_setting",
+    "explanation",
+    "qa_interaction",
+    "summary_wrapup",
+)
+STAGE_WEIGHTS = {"passed": 2, "partial": 1, "failed": 0}
 
 
 class AIServiceError(Exception):
@@ -146,16 +156,88 @@ class ReportResponse(LessonAnalysis):
     id: int
     created_at: datetime
     filename: str
+    teacher_id: int | None = None
     teacher_name: str | None
     transcript: str
+
+    @computed_field
+    @property
+    def checklist_score(self) -> int:
+        """Дополнительная оценка 0–10 по чек-листу: passed=2, partial=1, failed=0."""
+        return sum(
+            STAGE_WEIGHTS[getattr(self.checklist, key).status] for key in STAGE_KEYS
+        )
 
 
 class HistoryItem(BaseModel):
     id: int
     created_at: datetime
+    teacher_id: int | None = None
     teacher_name: str | None
     topic: str
     score: int = Field(ge=1, le=10)
+
+
+class UserInfo(BaseModel):
+    id: int
+    login: str
+    full_name: str
+    role: Role
+
+
+class LoginRequest(BaseModel):
+    login: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class TeacherSummary(BaseModel):
+    id: int
+    login: str
+    full_name: str
+    lesson_count: int
+    average_score: float | None
+    last_lesson_at: datetime | None
+
+
+class StageStat(BaseModel):
+    stage: str
+    passed: int
+    partial: int
+    failed: int
+
+
+class FillerStat(BaseModel):
+    word: str
+    count: int
+
+
+class PeriodStats(BaseModel):
+    lessons: int
+    average_score: float | None
+
+
+class PeriodComparison(BaseModel):
+    current: PeriodStats
+    previous: PeriodStats
+    delta: float | None
+
+
+class InsightLesson(BaseModel):
+    created_at: datetime
+    score: int
+
+
+class TeacherInsights(BaseModel):
+    lesson_count: int
+    average_score: float | None
+    average_checklist_score: float | None
+    stages: list[StageStat]
+    filler_words: list[FillerStat]
+    speech_issues: list[str]
+    weak_points: list[str]
+    recommendations: list[str]
+    comparison: PeriodComparison
+    trend: list[InsightLesson]
 
 
 PlatformName = Literal["youtube", "vk", "rutube"]

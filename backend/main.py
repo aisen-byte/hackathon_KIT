@@ -1,4 +1,4 @@
-"""LessonLens API: загрузка аудио, анализ занятия, история и раздача фронтенда."""
+"""LessonLens API: вход в кабинеты, загрузка аудио, анализ, история и статика."""
 
 import logging
 import re
@@ -9,7 +9,17 @@ from pathlib import Path
 from typing import Annotated
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Path as PathParam, Request, UploadFile
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Path as PathParam,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -30,7 +40,11 @@ from backend.demo_service import (  # noqa: E402
 )
 from backend.schemas import (  # noqa: E402
     HistoryItem,
+    LoginRequest,
     ReportResponse,
+    TeacherInsights,
+    TeacherSummary,
+    UserInfo,
     VideoSummaryRequest,
     VideoSummaryResponse,
 )
@@ -44,7 +58,8 @@ logger = logging.getLogger(__name__)
 ALLOWED_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".m4a", ".webm"}
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 UPLOAD_CHUNK_SIZE = 1024 * 1024
-MAX_TEACHER_NAME_LENGTH = 120
+SESSION_COOKIE = "lessonlens_session"
+SESSION_MAX_AGE_SECONDS = database.SESSION_TTL_DAYS * 24 * 60 * 60
 
 
 @asynccontextmanager
@@ -56,7 +71,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="LessonLens API",
     description="ИИ-помощник для анализа учебных занятий педагогов ЦЦОД «IT-Куб».",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
@@ -68,6 +83,84 @@ def handle_database_error(_: Request, exc: sqlite3.Error) -> JSONResponse:
         status_code=500,
         content={"detail": "Ошибка базы данных. Попробуйте позже."},
     )
+
+
+# ---------- Доступ ----------
+
+
+def current_user(request: Request) -> UserInfo:
+    user = database.get_session_user(request.cookies.get(SESSION_COOKIE))
+    if user is None:
+        raise HTTPException(status_code=401, detail="Войдите в личный кабинет.")
+    return user
+
+
+def require_methodist(user: Annotated[UserInfo, Depends(current_user)]) -> UserInfo:
+    if user.role != "methodist":
+        raise HTTPException(status_code=403, detail="Доступно только методисту.")
+    return user
+
+
+@app.post("/api/auth/login", response_model=UserInfo, summary="Вход в личный кабинет")
+def login(payload: LoginRequest, response: Response) -> UserInfo:
+    user = database.authenticate(payload.login, payload.password)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Неверный логин или пароль.")
+    response.set_cookie(
+        SESSION_COOKIE,
+        database.create_session(user.id),
+        max_age=SESSION_MAX_AGE_SECONDS,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return user
+
+
+@app.post("/api/auth/logout", summary="Выход из личного кабинета")
+def logout(request: Request, response: Response) -> dict[str, bool]:
+    database.delete_session(request.cookies.get(SESSION_COOKIE))
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/auth/me", response_model=UserInfo, summary="Текущий пользователь")
+def me(user: Annotated[UserInfo, Depends(current_user)]) -> UserInfo:
+    return user
+
+
+@app.get(
+    "/api/teachers",
+    response_model=list[TeacherSummary],
+    summary="Педагоги с количеством уроков и средним баллом (методист)",
+)
+def get_teachers(
+    _: Annotated[UserInfo, Depends(require_methodist)],
+) -> list[TeacherSummary]:
+    return database.list_teachers()
+
+
+@app.get(
+    "/api/insights",
+    response_model=TeacherInsights,
+    summary="Показатели, проблемы, динамика и рекомендации педагога",
+)
+def get_insights(
+    user: Annotated[UserInfo, Depends(current_user)],
+    teacher_id: int | None = None,
+) -> TeacherInsights:
+    if user.role == "teacher":
+        target_id = user.id
+    else:
+        if teacher_id is None:
+            raise HTTPException(status_code=422, detail="Укажите педагога.")
+        if database.get_teacher(teacher_id) is None:
+            raise HTTPException(status_code=404, detail="Педагог не найден.")
+        target_id = teacher_id
+    return database.teacher_insights(target_id)
+
+
+# ---------- Анализ занятия ----------
 
 
 def _safe_filename(raw_name: str | None) -> str:
@@ -121,20 +214,22 @@ def analyze_lesson(
         UploadFile,
         File(description="Аудиофайл занятия: .mp3, .wav, .ogg, .m4a или .webm"),
     ],
-    teacher_name: Annotated[
-        str | None,
-        Form(description="Имя педагога (необязательно)"),
+    user: Annotated[UserInfo, Depends(current_user)],
+    teacher_id: Annotated[
+        int | None, Form(description="Педагог (обязателен для методиста)")
     ] = None,
 ) -> ReportResponse:
-    normalized_name = (teacher_name or "").strip() or None
-    if normalized_name and len(normalized_name) > MAX_TEACHER_NAME_LENGTH:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "Имя педагога не должно превышать "
-                f"{MAX_TEACHER_NAME_LENGTH} символов."
-            ),
-        )
+    if user.role == "teacher":
+        report_teacher_id: int | None = user.id
+        teacher_name: str | None = user.full_name
+    else:
+        if teacher_id is None:
+            raise HTTPException(status_code=422, detail="Выберите педагога для разбора.")
+        teacher = database.get_teacher(teacher_id)
+        if teacher is None:
+            raise HTTPException(status_code=404, detail="Педагог не найден.")
+        report_teacher_id = teacher.id
+        teacher_name = teacher.full_name
 
     filename = _safe_filename(file.filename)
     extension = Path(filename).suffix.lower()
@@ -160,7 +255,8 @@ def analyze_lesson(
             analysis = build_demo_analysis()
         return database.save_report(
             filename=filename,
-            teacher_name=normalized_name,
+            teacher_id=report_teacher_id,
+            teacher_name=teacher_name,
             analysis=analysis,
             transcript=transcription.text,
         )
@@ -176,7 +272,10 @@ def analyze_lesson(
     response_model=VideoSummaryResponse,
     summary="Построить конспект видео с таймкодами по ссылке",
 )
-def create_video_summary(payload: VideoSummaryRequest) -> VideoSummaryResponse:
+def create_video_summary(
+    payload: VideoSummaryRequest,
+    _: Annotated[UserInfo, Depends(current_user)],
+) -> VideoSummaryResponse:
     try:
         return summarize_video_url(payload.url)
     except (VideoServiceError, AIServiceError) as exc:
@@ -186,10 +285,15 @@ def create_video_summary(payload: VideoSummaryRequest) -> VideoSummaryResponse:
 @app.get(
     "/api/history",
     response_model=list[HistoryItem],
-    summary="Список сохранённых разборов занятий",
+    summary="Сохранённые разборы: педагог видит свои, методист — все",
 )
-def get_history() -> list[HistoryItem]:
-    return database.list_reports()
+def get_history(
+    user: Annotated[UserInfo, Depends(current_user)],
+    teacher_id: int | None = None,
+) -> list[HistoryItem]:
+    if user.role == "teacher":
+        return database.list_reports(teacher_id=user.id)
+    return database.list_reports(teacher_id=teacher_id)
 
 
 @app.get(
@@ -199,9 +303,10 @@ def get_history() -> list[HistoryItem]:
 )
 def get_report_by_id(
     report_id: Annotated[int, PathParam(gt=0, description="Идентификатор отчёта")],
+    user: Annotated[UserInfo, Depends(current_user)],
 ) -> ReportResponse:
     report = database.get_report(report_id)
-    if report is None:
+    if report is None or (user.role == "teacher" and report.teacher_id != user.id):
         raise HTTPException(status_code=404, detail="Отчёт не найден.")
     return report
 
