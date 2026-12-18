@@ -8,8 +8,9 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from backend.ai_service import AIServiceError, _build_video_timeline
 from backend.demo_service import build_demo_analysis
-from backend.gigachat_service import AudioSegment, AudioTranscript
+from backend.gigachat_service import AudioTranscript
 from backend.main import app
 
 GIGACHAT_TRANSCRIPT = "Здравствуйте, ребята. Сегодня разберём циклы."
@@ -44,13 +45,6 @@ class GigaChatModeTestCase(unittest.TestCase):
         transcript = AudioTranscript(
             transcript=GIGACHAT_TRANSCRIPT,
             duration_seconds=3.0,
-            segments=[
-                AudioSegment(
-                    start=0.0,
-                    end=3.0,
-                    text=GIGACHAT_TRANSCRIPT,
-                )
-            ],
         )
         with (
             patch(
@@ -71,6 +65,30 @@ class GigaChatModeTestCase(unittest.TestCase):
         self.assertEqual(response.json()["transcript"], GIGACHAT_TRANSCRIPT)
         transcribe_mock.assert_called_once()
         chat_mock.assert_called_once()
+
+    def test_video_summary_reports_ai_error_instead_of_500(self) -> None:
+        with patch(
+            "backend.main.summarize_video_url",
+            side_effect=AIServiceError("GigaChat временно недоступен.", 502),
+        ):
+            response = self.client.post(
+                "/api/video-summary",
+                json={"url": "https://www.youtube.com/watch?v=bq6GUVHTEpw"},
+            )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(
+            response.json()["detail"], "GigaChat временно недоступен."
+        )
+
+    def test_video_timeline_estimates_blocks_without_segments(self) -> None:
+        transcript = " ".join(["слово"] * 400)
+        blocks = _build_video_timeline(transcript, [], 160.0)
+        self.assertGreaterEqual(len(blocks), 2)
+        self.assertEqual(blocks[0][0], 0)
+        starts = [start for start, _ in blocks]
+        self.assertEqual(starts, sorted(set(starts)))
+        self.assertLessEqual(max(starts), 160)
 
 
 if __name__ == "__main__":

@@ -35,16 +35,9 @@ _token_lock = threading.Lock()
 _token: tuple[str, float] | None = None
 
 
-class AudioSegment(BaseModel):
-    start: float
-    end: float
-    text: str
-
-
 class AudioTranscript(BaseModel):
     transcript: str
     duration_seconds: float
-    segments: list[AudioSegment]
 
 
 def get_credentials() -> str:
@@ -279,9 +272,8 @@ def transcribe_audio(audio_path: Path, filename: str) -> AudioTranscript:
                             "role": "user",
                             "content": (
                                 "Распознай речь из аудиофайла. Верни дословный "
-                                "транскрипт на русском языке, длительность аудио "
-                                "в секундах и сегменты с таймкодами начала и конца "
-                                "каждой фразы."
+                                "транскрипт на русском языке и длительность аудио "
+                                "в секундах."
                             ),
                             "attachments": [file_id],
                         }

@@ -282,19 +282,6 @@ def _transcribe_gigachat_audio(
             "В аудио не удалось распознать речь. Проверьте громкость и качество записи.",
             status_code=422,
         )
-    segments = [
-        TranscriptSegment(
-            start=float(segment.start),
-            end=float(segment.end),
-            text=" ".join(segment.text.split()),
-        )
-        for segment in result.segments
-        if segment.text.strip()
-        and math.isfinite(segment.start)
-        and math.isfinite(segment.end)
-        and segment.start >= 0
-        and segment.end >= segment.start
-    ]
     # shortcut: длительность не-WAV аудио — оценка GigaChat, а не метаданные файла;
     # при заметной неточности темпа речи добавить чтение метаданных (mutagen/ffprobe).
     duration = _wav_duration(audio_path)
@@ -302,9 +289,7 @@ def _transcribe_gigachat_audio(
         guessed = result.duration_seconds
         if math.isfinite(guessed) and guessed > 0:
             duration = float(guessed)
-    return TranscriptionResult(
-        text=text, duration_seconds=duration, segments=segments
-    )
+    return TranscriptionResult(text=text, duration_seconds=duration, segments=[])
 
 
 def transcribe_audio(audio_path: Path, filename: str) -> TranscriptionResult:
@@ -486,8 +471,46 @@ def _format_timestamp(seconds: int) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def _estimated_video_blocks(
+    transcript: str, duration_seconds: float | None
+) -> list[tuple[int, str]]:
+    """Делит транскрипт без сегментов на блоки и оценивает таймкоды по длине текста."""
+    words = transcript.split()
+    if not words:
+        return []
+    total_chars = sum(len(word) + 1 for word in words)
+    duration = duration_seconds if duration_seconds and duration_seconds > 0 else 0.0
+    blocks: list[tuple[int, str]] = []
+    current: list[str] = []
+    current_chars = 0
+    consumed_chars = 0
+
+    def flush() -> None:
+        nonlocal current, current_chars, consumed_chars
+        if not current:
+            return
+        if duration:
+            start = int(consumed_chars / total_chars * duration)
+        else:
+            start = len(blocks) * int(_VIDEO_CHUNK_SECONDS)
+        blocks.append((max(0, start), " ".join(current)))
+        consumed_chars += current_chars
+        current = []
+        current_chars = 0
+
+    for word in words:
+        if current and current_chars + len(word) > _VIDEO_CHUNK_CHARS:
+            flush()
+        current.append(word)
+        current_chars += len(word) + 1
+    flush()
+    return blocks
+
+
 def _build_video_timeline(
-    transcript: str, segments: list[TranscriptSegment]
+    transcript: str,
+    segments: list[TranscriptSegment],
+    duration_seconds: float | None = None,
 ) -> list[tuple[int, str]]:
     """Группирует сегменты Whisper в смысловые блоки с допустимыми таймкодами."""
     blocks: list[tuple[int, str]] = []
@@ -521,9 +544,7 @@ def _build_video_timeline(
     flush()
 
     if not blocks:
-        fallback = " ".join(transcript.split())
-        if fallback:
-            blocks.append((0, fallback))
+        blocks = _estimated_video_blocks(transcript, duration_seconds)
     if blocks and blocks[0][0] != 0:
         blocks[0] = (0, blocks[0][1])
 
@@ -598,7 +619,9 @@ def summarize_video_transcript(
             status_code=422,
         )
 
-    blocks = _build_video_timeline(transcript, segments or [])
+    blocks = _build_video_timeline(
+        transcript, segments or [], duration_seconds
+    )
     messages = [
         {"role": "system", "content": VIDEO_SUMMARY_PROMPT},
         {"role": "user", "content": _build_video_prompt(blocks, duration_seconds)},

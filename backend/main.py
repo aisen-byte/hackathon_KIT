@@ -179,7 +179,7 @@ def analyze_lesson(
 def create_video_summary(payload: VideoSummaryRequest) -> VideoSummaryResponse:
     try:
         return summarize_video_url(payload.url)
-    except VideoServiceError as exc:
+    except (VideoServiceError, AIServiceError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
