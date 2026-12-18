@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import subprocess
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -25,6 +26,10 @@ from backend.schemas import PlatformName, VideoChapter, VideoSummaryResponse
 logger = logging.getLogger(__name__)
 
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
+# Скачиваем только аудио: даже длинный ролик не тянет видео целиком.
+MAX_SOURCE_BYTES = 2 * 1024 * 1024 * 1024
+MIN_AUDIO_BITRATE_KBPS = 24
+MAX_AUDIO_BITRATE_KBPS = 48
 
 _YOUTUBE_HOSTS = {
     "youtube.com",
@@ -55,11 +60,10 @@ PLATFORM_LABELS: dict[PlatformName, str] = {
     "rutube": "RuTube",
 }
 
-# Предпочитаем форматы, которые принимает Groq Whisper без конвертации через ffmpeg.
+# Сначала берём самую лёгкую аудиодорожку, чтобы меньше качать; если её нет — любую.
 _AUDIO_FORMAT = (
-    "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=webm]/"
-    "bestaudio[ext=ogg]/bestaudio[ext=flac]/bestaudio/"
-    "best[ext=mp4]/best"
+    "bestaudio[abr<=64]/bestaudio[ext=m4a]/bestaudio[ext=webm]/"
+    "bestaudio[ext=mp3]/bestaudio[ext=ogg]/bestaudio"
 )
 _AUDIO_EXTENSIONS = {
     ".m4a",
@@ -154,6 +158,52 @@ def _positive_float(value: object) -> float | None:
     return None
 
 
+def _target_bitrate_kbps(duration_seconds: float | None) -> int:
+    """Подбирает битрейт mono-аудио, чтобы 25 МБ хватило на всю длительность."""
+    if not duration_seconds or duration_seconds <= 0:
+        return 32
+    kbps = int(MAX_AUDIO_BYTES * 8 / 1000 / duration_seconds * 0.9)
+    return max(MIN_AUDIO_BITRATE_KBPS, min(MAX_AUDIO_BITRATE_KBPS, kbps))
+
+
+def _compress_audio(audio_path: Path, duration_seconds: float | None) -> Path:
+    """Перекодирует аудио в mono m4a 16 кГц, чтобы уложиться в лимит ИИ-сервиса."""
+    try:
+        import imageio_ffmpeg
+    except ImportError:
+        logger.warning("imageio-ffmpeg не установлен — сжатие аудио пропущено")
+        return audio_path
+
+    output = audio_path.with_name("audio-compressed.m4a")
+    command = [
+        imageio_ffmpeg.get_ffmpeg_exe(),
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        str(audio_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-b:a",
+        f"{_target_bitrate_kbps(duration_seconds)}k",
+        str(output),
+    ]
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=600
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("Не удалось запустить ffmpeg: %s", exc)
+        return audio_path
+    if result.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
+        logger.warning("ffmpeg не сжал аудио: %s", (result.stderr or "")[-500:])
+        return audio_path
+    return output
+
+
 @contextmanager
 def download_video_audio(source: VideoSource) -> Iterator[DownloadedVideo]:
     """Скачивает лучшую аудиодорожку ролика во временную папку (до 25 МБ)."""
@@ -168,7 +218,7 @@ def download_video_audio(source: VideoSource) -> Iterator[DownloadedVideo]:
             "socket_timeout": 30,
             "retries": 2,
             "fragment_retries": 2,
-            "max_filesize": MAX_AUDIO_BYTES,
+            "max_filesize": MAX_SOURCE_BYTES,
             "overwrites": True,
             "restrictfilenames": True,
             "cachedir": False,
@@ -182,7 +232,7 @@ def download_video_audio(source: VideoSource) -> Iterator[DownloadedVideo]:
             message = str(exc).lower()
             if "max-filesize" in message or "max filesize" in message:
                 raise VideoServiceError(
-                    "Аудиодорожка видео больше 25 МБ. Выберите ролик короче.",
+                    "Аудиодорожка видео больше 2 ГБ. Выберите ролик короче.",
                     status_code=413,
                 ) from exc
             raise VideoServiceError(
@@ -198,12 +248,7 @@ def download_video_audio(source: VideoSource) -> Iterator[DownloadedVideo]:
             ) from exc
 
         data = info if isinstance(info, dict) else {}
-        if _positive_float(data.get("filesize_approx")):
-            if float(data["filesize_approx"]) > MAX_AUDIO_BYTES:
-                raise VideoServiceError(
-                    "Аудиодорожка видео больше 25 МБ. Выберите ролик короче.",
-                    status_code=413,
-                )
+        duration_seconds = _positive_float(data.get("duration"))
 
         files = [
             path
@@ -221,8 +266,10 @@ def download_video_audio(source: VideoSource) -> Iterator[DownloadedVideo]:
 
         audio_path = max(files, key=lambda path: path.stat().st_size)
         if audio_path.stat().st_size > MAX_AUDIO_BYTES:
+            audio_path = _compress_audio(audio_path, duration_seconds)
+        if audio_path.stat().st_size > MAX_AUDIO_BYTES:
             raise VideoServiceError(
-                "Аудиодорожка видео больше 25 МБ. Выберите ролик короче.",
+                "Аудио не удалось сжать до 25 МБ. Выберите ролик короче.",
                 status_code=413,
             )
         if audio_path.suffix.lower() not in _AUDIO_EXTENSIONS:
@@ -234,7 +281,7 @@ def download_video_audio(source: VideoSource) -> Iterator[DownloadedVideo]:
         title = " ".join(str(data.get("title") or "").split()) or "Видео"
         yield DownloadedVideo(
             title=title,
-            duration_seconds=_positive_float(data.get("duration")),
+            duration_seconds=duration_seconds,
             audio_path=audio_path,
             filename=audio_path.name,
         )
